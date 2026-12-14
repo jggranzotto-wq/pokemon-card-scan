@@ -1,0 +1,53 @@
+name: Windows CardWatch
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ["desktop-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: System packages
+        working-directory: .
+        run: sudo apt-get update && sudo apt-get install -y tesseract-ocr libegl1 libgl1
+      - name: Python packages
+        run: python -m pip install -r requirements.txt
+      - name: Tests
+        run: QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests -v
+
+  build:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build CardWatch.exe
+        shell: pwsh
+        run: powershell -ExecutionPolicy Bypass -File desktop/build_windows.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CardWatch-windows
+          path: desktop/dist/CardWatch.exe
+          if-no-files-found: error
+      - name: Attach the exe to the GitHub release
+        if: startsWith(github.ref, 'refs/tags/desktop-v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: desktop/dist/CardWatch.exe
+          generate_release_notes: true

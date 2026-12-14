@@ -1,0 +1,664 @@
+"""CardWatch window: pick a region, watch it, and price the card that stays in frame."""
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from dataclasses import replace
+
+import cv2
+import numpy as np
+from PySide6.QtCore import QPoint, QRect, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QImage, QKeySequence, QPainter, QPen, QPixmap, QShortcut
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QDialog,
+    QDialogButtonBox,
+    QFormLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMainWindow,
+    QMessageBox,
+    QPushButton,
+    QSplitter,
+    QVBoxLayout,
+    QWidget,
+)
+
+from . import __version__
+from .capture import RegionCapture, list_windows
+from .cards import CardIndex, CatalogCard, load_index
+from .catalog import refresh_card_price, sync_catalog
+from .collection_client import add_to_collection
+from .config import catalog_path, data_dir, env_is_set, load_config, runtime_env, save_config, setting
+from .detect import draw_detection
+from .features import decode_image
+from .hotkeys import HotkeyBridge, start_windows_hotkeys
+from .http_util import get_bytes
+from .identify import FrameMatch, WatchSession
+from .panel import PricePanel
+from .pricing import fetch_usd_cad, quote_collectr
+
+log = logging.getLogger("cardwatch")
+
+
+def bgr_to_qimage(bgr: np.ndarray) -> QImage:
+    rgb = np.ascontiguousarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
+    height, width, channels = rgb.shape
+    image = QImage(rgb.data, width, height, channels * width, QImage.Format_RGB888)
+    return image.copy()
+
+
+class RegionSelector(QWidget):
+    chosen = Signal(int, int, int, int)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        geo = QRect()
+        for screen in QApplication.screens():
+            geo = geo.united(screen.geometry())
+        self.setGeometry(geo)
+        self._origin: QPoint | None = None
+        self._current: QPoint | None = None
+        self.setCursor(Qt.CrossCursor)
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.LeftButton:
+            self._origin = event.position().toPoint()
+            self._current = self._origin
+            self.update()
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._origin is not None:
+            self._current = event.position().toPoint()
+            self.update()
+
+    def mouseReleaseEvent(self, event) -> None:
+        if self._origin is None:
+            return
+        rect = QRect(self._origin, event.position().toPoint()).normalized()
+        self._origin = None
+        if rect.width() < 40 or rect.height() < 40:
+            self.close()
+            return
+        top_left = self.mapToGlobal(rect.topLeft())
+        self.chosen.emit(top_left.x(), top_left.y(), rect.width(), rect.height())
+        self.close()
+
+    def keyPressEvent(self, event) -> None:
+        if event.key() == Qt.Key_Escape:
+            self.close()
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor(0, 0, 0, 90))
+        painter.setPen(QColor(255, 255, 255))
+        painter.drawText(24, 36, "Drag around the video. Release to watch that region. Esc cancels.")
+        if self._origin is not None and self._current is not None:
+            rect = QRect(self._origin, self._current).normalized()
+            painter.setCompositionMode(QPainter.CompositionMode_Clear)
+            painter.fillRect(rect, Qt.transparent)
+            painter.setCompositionMode(QPainter.CompositionMode_SourceOver)
+            painter.setPen(QPen(QColor(80, 220, 140), 2))
+            painter.drawRect(rect)
+
+
+class SettingsDialog(QDialog):
+    def __init__(self, config: dict, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("CardWatch settings")
+        self.fields: dict[str, QLineEdit] = {}
+        form = QFormLayout(self)
+        notes = {
+            "pokemon_tcg_api_key": "Optional pokemontcg.io key for higher limits.",
+            "collectr_api_key": "Optional. Official Collectr API key. Leave empty to stay Not connected.",
+            "collectr_api_base": "Collectr API host from their docs.",
+            "collection_api_origin": "Existing tracker, for example the hosted web app.",
+            "collection_password": "COLLECTION_PASSWORD for that tracker.",
+            "usd_cad_rate": "Optional. Leave empty to use Frankfurter.",
+        }
+        for key, label in (
+            ("pokemon_tcg_api_key", "pokemontcg.io key"),
+            ("collectr_api_key", "Collectr API key"),
+            ("collectr_api_base", "Collectr API base"),
+            ("collection_api_origin", "Collection URL"),
+            ("collection_password", "Collection password"),
+            ("usd_cad_rate", "USD to CAD override"),
+        ):
+            edit = QLineEdit()
+            if "key" in key or "password" in key:
+                edit.setEchoMode(QLineEdit.Password)
+            edit.setText("" if env_is_set(key) else str(config.get(key) or ""))
+            edit.setPlaceholderText("Using environment variable" if env_is_set(key) else notes[key])
+            self.fields[key] = edit
+            form.addRow(label, edit)
+        form.addRow(QLabel("Keys stay in your user config or environment. They are not written into the app."))
+        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        form.addRow(buttons)
+
+    def values(self) -> dict:
+        output = {}
+        for key, edit in self.fields.items():
+            if env_is_set(key) and not edit.text().strip():
+                continue
+            output[key] = edit.text().strip()
+        return output
+
+
+class MainWindow(QMainWindow):
+    def __init__(self) -> None:
+        super().__init__()
+        self.setWindowTitle(f"CardWatch {__version__}")
+        self.resize(1180, 760)
+        self.config = load_config()
+        self.index = self._load_index()
+        self.session = WatchSession()
+        self.index_lock = threading.Lock()
+        self.capture: RegionCapture | None = None
+        self.stop_event = threading.Event()
+        self.watch_thread: threading.Thread | None = None
+        self.running = False
+        self.frozen = False
+        self.force = False
+        self._ticks = 0
+        self.user_override = False
+        self._preview = None
+        self._match: FrameMatch | None = None
+        self._event = "hold"
+        self._state_lock = threading.Lock()
+        self._syncing = False
+        self._sync_message = ""
+        self._notice = ""
+        self._notice_until = 0.0
+        self._pending_quote = None
+        self._pending_price: CatalogCard | None = None
+        self._pending_image = None
+        self._pending_index: CardIndex | None = None
+        self._pending_fx = None
+        self._region: tuple[int, int, int, int] | None = None
+        self._quote_token = 0
+        self._fx_rate = None
+        self._fx_label = ""
+        self._fx_at = 0.0
+
+        self.preview = QLabel("Choose a region, then start watching.")
+        self.preview.setAlignment(Qt.AlignCenter)
+        self.preview.setMinimumSize(640, 360)
+        self.preview.setStyleSheet("background:#101218;color:#c5c8d0;")
+        self.panel = PricePanel()
+        self.panel.bind_index(self.index)
+        self.panel.manual_card.connect(self._manual_card)
+        self.panel.needs_collectr.connect(self._queue_collectr)
+        self.panel.add_clicked.connect(self._add_to_collection)
+
+        self.catalog_label = QLabel(self._catalog_text())
+        self.watch_button = QPushButton("Start watching")
+        self.watch_button.clicked.connect(self._toggle)
+        self.region_button = QPushButton("Select region")
+        self.region_button.clicked.connect(self._select_region)
+        self.window_button = QPushButton("Select window")
+        self.window_button.clicked.connect(self._select_window)
+        self.freeze_button = QPushButton("Freeze / scan (F8)")
+        self.freeze_button.clicked.connect(self._force)
+        self.resume_button = QPushButton("Resume live")
+        self.resume_button.clicked.connect(self._resume)
+        self.catalog_button = QPushButton("Download catalog")
+        self.catalog_button.clicked.connect(lambda: self._start_sync(None))
+        self.recent_button = QPushButton("Recent sets only")
+        self.recent_button.clicked.connect(self._sync_recent)
+        self.settings_button = QPushButton("Settings")
+        self.settings_button.clicked.connect(self._settings)
+
+        bar = QHBoxLayout()
+        for button in (
+            self.region_button,
+            self.window_button,
+            self.watch_button,
+            self.freeze_button,
+            self.resume_button,
+            self.catalog_button,
+            self.recent_button,
+            self.settings_button,
+        ):
+            bar.addWidget(button)
+        self.quick = QCheckBox("F8 freezes the frame and scans it. F9 starts or stops. Global on Windows.")
+        self.quick.setEnabled(False)
+
+        left = QWidget()
+        left_layout = QVBoxLayout(left)
+        left_layout.addLayout(bar)
+        left_layout.addWidget(self.catalog_label)
+        left_layout.addWidget(self.quick)
+        left_layout.addWidget(self.preview, 1)
+
+        splitter = QSplitter()
+        splitter.addWidget(left)
+        splitter.addWidget(self.panel)
+        splitter.setStretchFactor(0, 3)
+        splitter.setStretchFactor(1, 2)
+        self.setCentralWidget(splitter)
+        self.setStyleSheet("QMainWindow{background:#12141a;color:#e7e9ef;} QLabel{color:#e7e9ef;}")
+
+        QShortcut(QKeySequence("F8"), self, self._force)
+        QShortcut(QKeySequence("F9"), self, self._toggle)
+        bridge = HotkeyBridge(self)
+        bridge.force_scan.connect(self._force)
+        bridge.toggle_watch.connect(self._toggle)
+        start_windows_hotkeys(bridge)
+
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self._poll)
+        self.timer.start(100)
+        self._refresh_fx()
+        region = self.config.get("region")
+        if isinstance(region, dict) and region.get("width"):
+            self._apply_region(int(region["left"]), int(region["top"]), int(region["width"]), int(region["height"]))
+
+    def _load_index(self) -> CardIndex:
+        path = catalog_path()
+        if not path.is_file():
+            return CardIndex([], [])
+        try:
+            return load_index(str(path))
+        except Exception:
+            log.exception("could not load catalog")
+            return CardIndex([], [])
+
+    def _catalog_text(self) -> str:
+        extra = f" · {self._sync_message}" if self._sync_message else ""
+        return f"Catalog: {len(self.index)} cards{extra}"
+
+    def _notify(self, text: str, seconds: float = 8.0) -> None:
+        self._notice = text
+        self._notice_until = time.time() + seconds
+
+    def _env(self) -> dict[str, str]:
+        return runtime_env(self.config)
+
+    def _apply_region(self, left: int, top: int, width: int, height: int) -> None:
+        self._region = (int(left), int(top), int(width), int(height))
+        self.config["region"] = {"left": left, "top": top, "width": width, "height": height}
+        save_config({"region": self.config["region"]})
+        self.catalog_label.setText(f"{self._catalog_text()} · region {width}×{height}")
+
+    def _select_region(self) -> None:
+        self._selector = RegionSelector()
+        self._selector.chosen.connect(self._apply_region)
+        self._selector.show()
+
+    def _select_window(self) -> None:
+        windows = list_windows()
+        if not windows:
+            QMessageBox.information(
+                self,
+                "Select window",
+                "Pick a window from this list on Windows. Elsewhere, use Select region around the video.",
+            )
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Windows")
+        listing = QListWidget()
+        for title, left, top, width, height in windows:
+            item = QListWidgetItem(f"{title}  ({width}×{height})")
+            item.setData(Qt.UserRole, (left, top, width, height))
+            listing.addItem(item)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(listing)
+        layout.addWidget(buttons)
+        if dialog.exec() == QDialog.Accepted and listing.currentItem() is not None:
+            left, top, width, height = listing.currentItem().data(Qt.UserRole)
+            self._apply_region(left, top, width, height)
+
+    def _toggle(self) -> None:
+        if self.running:
+            self.running = False
+            self.watch_button.setText("Start watching")
+            return
+        if self._region is None:
+            QMessageBox.information(self, "Region", "Select the video region or a window first.")
+            return
+        if len(self.index) == 0:
+            QMessageBox.information(self, "Catalog", "Download the card catalog before watching.")
+            return
+        self.running = True
+        self.frozen = False
+        self.watch_button.setText("Stop watching")
+        self._ensure_thread()
+
+    def _force(self) -> None:
+        if self._region is None:
+            QMessageBox.information(self, "Region", "Select the video region or a window first.")
+            return
+        if len(self.index) == 0:
+            QMessageBox.information(self, "Catalog", "Download the card catalog before scanning.")
+            return
+        self.force = True
+        self.frozen = False
+        self._ensure_thread()
+
+    def _resume(self) -> None:
+        self.frozen = False
+        self.user_override = False
+        if self._region is not None and len(self.index):
+            self.running = True
+            self.watch_button.setText("Stop watching")
+            self._ensure_thread()
+
+    def _ensure_thread(self) -> None:
+        if self.watch_thread and self.watch_thread.is_alive():
+            return
+        self.stop_event.clear()
+        self.watch_thread = threading.Thread(target=self._loop, name="cardwatch-watch", daemon=True)
+        self.watch_thread.start()
+
+    def _loop(self) -> None:
+        while not self.stop_event.is_set():
+            region = self._region
+            if region is None:
+                time.sleep(0.1)
+                continue
+            if self.capture is not None and getattr(self, "_open_region", None) != region:
+                self.capture.close()
+                self.capture = None
+            if self.capture is None:
+                try:
+                    self.capture = RegionCapture(*region)
+                    self._open_region = region
+                except Exception as error:
+                    log.exception("screen capture")
+                    self._notify(f"Screen capture failed: {error}")
+                    time.sleep(0.5)
+                    continue
+            if not self.running and not self.force:
+                time.sleep(0.05)
+                continue
+            if self.frozen and not self.force:
+                time.sleep(0.05)
+                continue
+            force = self.force
+            self.force = False
+            self._ticks += 1
+            started = time.perf_counter()
+            try:
+                frame = self.capture.read()
+                with self.index_lock:
+                    index = self.index
+                    # OCR on a forced scan and about once a second. Visual matching runs every frame.
+                    match, event = self.session.push(frame, index, ocr=force or self._ticks % 4 == 0, force=force)
+                color = (80, 220, 140) if match.status == "matched" else (80, 180, 255)
+                preview = draw_detection(frame, match.detection, color)
+            except Exception as error:
+                log.exception("watch loop")
+                self._notify(str(error))
+                time.sleep(0.3)
+                continue
+            with self._state_lock:
+                self._preview = preview
+                self._match = match
+                self._event = event
+            if force:
+                self.frozen = True
+                self.running = False
+            elapsed = time.perf_counter() - started
+            time.sleep(max(0.0, 0.25 - elapsed))
+        if self.capture is not None:
+            self.capture.close()
+            self.capture = None
+
+    def _poll(self) -> None:
+        if self._notice and time.time() < self._notice_until:
+            self.catalog_label.setText(self._notice)
+        else:
+            self.catalog_label.setText(self._catalog_text())
+        if self.running:
+            self.watch_button.setText("Stop watching")
+        elif not self.frozen:
+            self.watch_button.setText("Start watching")
+        with self._state_lock:
+            preview = None if self._preview is None else self._preview
+            match = self._match
+            event = self._event
+            quote = self._pending_quote
+            self._pending_quote = None
+            priced = self._pending_price
+            self._pending_price = None
+        if preview is not None:
+            image = bgr_to_qimage(preview)
+            pixmap = QPixmap.fromImage(image)
+            self.preview.setPixmap(pixmap.scaled(self.preview.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        if self._pending_fx is not None:
+            rate, label = self._pending_fx
+            self._pending_fx = None
+            self._fx_rate = rate
+            self._fx_label = label
+            self.panel.set_fx(rate, label)
+        if self._pending_index is not None:
+            with self.index_lock:
+                self.index = self._pending_index
+                self.session.reset()
+            self.panel.bind_index(self.index)
+            self._pending_index = None
+            self.catalog_button.setEnabled(True)
+            self.recent_button.setEnabled(True)
+        image_pending = self._pending_image
+        if image_pending and self.panel.card is not None and image_pending[0] == self.panel.card.id:
+            qimage = image_pending[1]
+            self.panel.set_image(None if qimage is None else QPixmap.fromImage(qimage))
+            self._pending_image = None
+        if quote is not None and self.panel.card is not None and quote[0] == self.panel.card.id:
+            self.panel.set_collectr(quote[1])
+        if priced is not None:
+            self._apply_price(priced)
+        if match is None or match.best is None:
+            if match is not None:
+                self.panel.update_live(match)
+            return
+        incoming = match.best.card
+        replace_override = (
+            self.user_override
+            and event == "new_lock"
+            and match.status == "matched"
+            and self.panel.card is not None
+            and incoming.name.casefold() != self.panel.card.name.casefold()
+            and match.confidence >= 0.75
+        )
+        if replace_override:
+            self.user_override = False
+        if self.user_override:
+            self.panel.update_live(match)
+            return
+        locked = self.session.locked_id
+        if locked is None:
+            show_new = self.panel.card is None or self.panel.card.id != incoming.id
+        else:
+            show_new = event == "new_lock"
+        if show_new:
+            printings = self.index.same_name(incoming.name)
+            self.panel.show_card(incoming, printings, match)
+            self._queue_image(incoming)
+            self._queue_price(incoming)
+        else:
+            self.panel.update_live(match)
+        if time.time() - self._fx_at > 12 * 60 * 60:
+            self._refresh_fx()
+
+    def _manual_card(self, card: CatalogCard) -> None:
+        self.user_override = True
+        self._queue_image(card)
+        self._queue_price(card)
+
+    def _apply_price(self, card: CatalogCard) -> None:
+        for stored in self.index.cards:
+            if stored.id == card.id:
+                stored.prices = card.prices
+                stored.price_updated = card.price_updated
+                stored.price_source = card.price_source
+                stored.tcgplayer_url = card.tcgplayer_url
+                break
+        if self.panel.card is not None and self.panel.card.id == card.id:
+            self.panel.card.prices = card.prices
+            self.panel.card.price_updated = card.price_updated
+            self.panel.card.price_source = card.price_source
+            self.panel._render()
+
+    def _queue_collectr(self, card: CatalogCard, grade: str) -> None:
+        self._quote_token += 1
+        token = self._quote_token
+        env = self._env()
+
+        def work() -> None:
+            quote = quote_collectr(
+                name=card.name,
+                number=card.printed_number,
+                set_name=card.set_name,
+                grade=grade,
+                env=env,
+            )
+            if token == self._quote_token:
+                with self._state_lock:
+                    self._pending_quote = (card.id, quote)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _queue_price(self, card: CatalogCard) -> None:
+        if card.prices:
+            return
+        api_key = setting(self.config, "pokemon_tcg_api_key")
+
+        def work() -> None:
+            clone = replace(card, prices=dict(card.prices))
+            try:
+                refresh_card_price(clone, api_key)
+            except Exception:
+                log.exception("price refresh")
+                return
+            if clone.prices:
+                with self._state_lock:
+                    self._pending_price = clone
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _queue_image(self, card: CatalogCard) -> None:
+        url = card.image_large or card.image_small
+        if not url:
+            self.panel.set_image(None)
+            return
+
+        def work() -> None:
+            try:
+                blob = get_bytes(url, headers={"Accept": "image/*"}, timeout=20, attempts=2)
+                image = decode_image(blob)
+                qimage = None if image is None else bgr_to_qimage(image)
+            except Exception:
+                qimage = None
+            self._pending_image = (card.id, qimage)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _refresh_fx(self) -> None:
+        self._fx_at = time.time()
+
+        def work() -> None:
+            rate, label = fetch_usd_cad(self._env())
+            self._pending_fx = (rate, label)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _add_to_collection(self) -> None:
+        card = self.panel.card
+        if card is None:
+            return
+        origin = setting(self.config, "collection_api_origin")
+        password = setting(self.config, "collection_password")
+        variant = self.panel.variant_id()
+        grade = self.panel.grade_text()
+
+        def work() -> None:
+            ok, message = add_to_collection(origin, password, card, variant, grade)
+            self._notify(message)
+            log.info("collection save ok=%s", ok)
+
+        threading.Thread(target=work, daemon=True).start()
+        self._notify("Saving to the collection…")
+
+    def _settings(self) -> None:
+        dialog = SettingsDialog(self.config, self)
+        if dialog.exec() != QDialog.Accepted:
+            return
+        save_config(dialog.values())
+        self.config = load_config()
+        self._refresh_fx()
+        if self.panel.card is not None:
+            self._queue_collectr(self.panel.card, self.panel.grade_text())
+
+    def _sync_recent(self) -> None:
+        # A shorter first index: classic chase cards plus the sets people film most.
+        # base1–base3 are Base, Jungle, and Fossil. base4 is Base Set 2.
+        self._start_sync(
+            ["base1", "base2", "base3", "base4", "sv1", "sv2", "sv3", "sv3pt5", "sv4", "sv5", "sv6", "sv7", "sv8"]
+        )
+
+    def _start_sync(self, set_ids: list[str] | None) -> None:
+        if self._syncing:
+            return
+        self._syncing = True
+        self.catalog_button.setEnabled(False)
+        self.recent_button.setEnabled(False)
+        api_key = setting(self.config, "pokemon_tcg_api_key")
+
+        def progress(done: int, total: int, message: str) -> None:
+            self._sync_message = message if not total else f"{message} ({done}/{total})"
+
+        def work() -> None:
+            try:
+                result = sync_catalog(str(catalog_path()), set_ids=set_ids, api_key=api_key, progress=progress)
+                index = load_index(str(catalog_path()))
+                self._pending_index = index
+                self._sync_message = (
+                    f"Added {result['hashed']} cards, {result['failed']} images failed, {len(index)} ready"
+                )
+            except Exception as error:
+                log.exception("catalog sync")
+                self._sync_message = f"Catalog download failed: {error}"
+                self.catalog_button.setEnabled(True)
+                self.recent_button.setEnabled(True)
+            finally:
+                self._syncing = False
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def closeEvent(self, event) -> None:
+        self.stop_event.set()
+        self.running = False
+        if self.watch_thread is not None:
+            self.watch_thread.join(timeout=1.5)
+        super().closeEvent(event)
+
+
+def configure_logging() -> None:
+    log_path = data_dir() / "cardwatch.log"
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(message)s",
+        handlers=[logging.FileHandler(log_path, encoding="utf-8"), logging.StreamHandler()],
+    )
+
+
+def run_app() -> None:
+    configure_logging()
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    window.show()
+    app.exec()
