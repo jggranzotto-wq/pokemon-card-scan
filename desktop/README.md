@@ -10,7 +10,7 @@ Windows 10 or 11.
 
 1. Download `CardWatch.exe` from the GitHub Actions artifact on this pull request, or from the release created by a `desktop-v*` tag (see below).
 2. Double-click it. Windows SmartScreen may warn because the exe is unsigned. Choose **More info → Run anyway** if you trust this build.
-3. The first launch asks you to download the card catalog. That pulls official art, builds a local fingerprint file, and stores it in `%APPDATA%\CardWatch\catalog.sqlite`. You can stop and start again; finished cards are skipped.
+3. The first launch asks you to download the card catalog. That pulls official art, builds a local fingerprint file, and stores it in `%APPDATA%\CardWatch\catalog.sqlite`. Each set is saved as soon as it is listed, and each fingerprint is saved as soon as it is hashed. Closing the app or a failed set does not wipe the file. **Download catalog** again to continue. A set with no cards is skipped and named in the status line. The status line names the set while listing and the card while fingerprinting. A measured run listed all 177 English sets (20,769 cards) in 2.2 seconds and fingerprinted 200 images in 4.8 seconds at 8 at a time, which projects about 8 to 10 minutes for the full fingerprint file if that rate holds. Matching can start when fingerprinting finishes. Market prices keep filling in after that.
 4. **Select region**, drag a rectangle around the video (not the whole browser if you can avoid the chat), then **Start watching**.
 
 **Recent sets only** indexes Base, Jungle, Fossil, Base Set 2, and the Scarlet & Violet blocks so you can try it before the full catalog finishes. **Download catalog** walks every English set.
@@ -27,7 +27,7 @@ powershell -ExecutionPolicy Bypass -File desktop\build_windows.ps1
 
 The script installs the Python packages, Tesseract OCR (via Chocolatey if it is missing), runs the tests, and writes `desktop\dist\CardWatch.exe`.
 
-GitHub Actions does the same on `windows-latest` (`.github/workflows/windows-desktop.yml`). Every pull request uploads `CardWatch.exe` as the `CardWatch-windows` artifact. Pushing a tag named `desktop-v1.0.1` (any `desktop-v*` tag) also attaches that exe to a GitHub release. The workflow refuses to upload the exe unless `CardWatch.exe --selftest` exits 0. That flag imports every module and is what catches a broken frozen entry point.
+GitHub Actions does the same on `windows-latest` (`.github/workflows/windows-desktop.yml`). Every pull request uploads `CardWatch.exe` as the `CardWatch-windows` artifact. Pushing a tag named `desktop-v1.0.2` (any `desktop-v*` tag) also attaches that exe to a GitHub release. The workflow refuses to upload the exe unless `CardWatch.exe --selftest` exits 0. That flag imports every module and is what catches a broken frozen entry point.
 
 The app runs from source on Windows or Linux while you are developing it:
 
@@ -121,7 +121,7 @@ python scripts/eval_stream.py
 - The accuracy run uses official art placed into a fake stream (glare, blur, tilt, scale, JPEG). It is not a recording of Whatnot. A card that is mostly off-screen, inside a slab with a busy label, or under a hand will often stay uncertain on purpose.
 - There is no free graded-price feed in this app. PSA / BGS / CGC show **No graded price available** unless your Collectr key returns a graded market. Raw NM/LP/MP are not separate prices; the market number is the raw printing.
 - The first full catalog download is a lot of small images (TCGdex WebP when the set and number line up, otherwise the pokemontcg.io PNG). It can take a while. It resumes.
-- pokemontcg.io occasionally returns 502/503. That set then comes from TCGdex so the pictures still index. Prices for those cards are filled when the card is on screen, from pokemontcg.io and then TCGdex, and the line shows which source and which date. Run **Download catalog** again later to refresh the rest.
+- A set that comes back empty, or whose request fails, is logged and skipped. The cards already saved stay in `%APPDATA%\CardWatch\catalog.sqlite`. Run **Download catalog** again to continue. Prices for cards listed from TCGdex are filled from pokemontcg.io in the background, and again when the card is on screen if that snapshot was missing. The line shows which source and which date.
 - Screen capture cannot see DRM-black frames. Browser video such as Whatnot is normally visible to a region grab.
 - The exe is unsigned. Global hotkeys are Windows-only; on other systems F8 and F9 work while the CardWatch window is focused.
 - Collectr prices exist only after you bring your own official API key. This app does not scrape Collectr.

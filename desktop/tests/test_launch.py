@@ -30,7 +30,9 @@ class LaunchTests(unittest.TestCase):
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
-        self.assertIn("CardWatch 1.0.1", result.stdout)
+        from cardwatch import __version__
+
+        self.assertIn(f"CardWatch {__version__}", result.stdout)
 
 
 if __name__ == "__main__":

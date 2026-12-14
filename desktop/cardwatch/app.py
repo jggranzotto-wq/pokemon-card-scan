@@ -622,16 +622,29 @@ class MainWindow(QMainWindow):
             self._sync_message = message if not total else f"{message} ({done}/{total})"
 
         def work() -> None:
+            def ready() -> None:
+                try:
+                    self._pending_index = load_index(str(catalog_path()))
+                except Exception:
+                    log.exception("reload catalog")
+
             try:
-                result = sync_catalog(str(catalog_path()), set_ids=set_ids, api_key=api_key, progress=progress)
-                index = load_index(str(catalog_path()))
-                self._pending_index = index
+                result = sync_catalog(
+                    str(catalog_path()),
+                    set_ids=set_ids,
+                    api_key=api_key,
+                    progress=progress,
+                    on_searchable=ready,
+                )
+                ready()
                 self._sync_message = (
-                    f"Added {result['hashed']} cards, {result['failed']} images failed, {len(index)} ready"
+                    f"Ready · {result['hashed']} new fingerprints, "
+                    f"{result['skipped']} sets skipped, {result['errors']} set errors"
                 )
             except Exception as error:
                 log.exception("catalog sync")
-                self._sync_message = f"Catalog download failed: {error}"
+                ready()
+                self._sync_message = f"Catalog kept what it saved, then stopped: {error}"
                 self.catalog_button.setEnabled(True)
                 self.recent_button.setEnabled(True)
             finally:

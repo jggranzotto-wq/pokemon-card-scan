@@ -171,6 +171,7 @@ def _number_keys(value: str) -> set[str]:
 
 def open_db(path: str) -> sqlite3.Connection:
     connection = sqlite3.connect(path)
+    connection.execute("PRAGMA journal_mode=WAL")
     connection.execute(
         """
         CREATE TABLE IF NOT EXISTS meta (
@@ -207,6 +208,19 @@ def open_db(path: str) -> sqlite3.Connection:
         """
     )
     connection.execute("CREATE INDEX IF NOT EXISTS idx_cards_name ON cards(name)")
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS sets (
+            id TEXT PRIMARY KEY,
+            name TEXT,
+            status TEXT NOT NULL,
+            source TEXT,
+            card_count INTEGER,
+            note TEXT,
+            prices_checked INTEGER NOT NULL DEFAULT 0
+        )
+        """
+    )
     connection.commit()
     return connection
 
@@ -336,4 +350,75 @@ def upsert_card(connection: sqlite3.Connection, card: CatalogCard, features: Fea
             features.blocks.astype(np.float32).tobytes(),
             features.hist.astype(np.float32).tobytes(),
         ),
+    )
+
+
+def upsert_listing(connection: sqlite3.Connection, card: CatalogCard) -> None:
+    """Save a listed card without touching a fingerprint that is already stored."""
+    connection.execute(
+        """
+        INSERT INTO cards (
+            id, name, set_name, set_id, number, printed_total, rarity, set_year,
+            image_small, image_large, dex_id, prices_json, price_updated, price_source, tcgplayer_url
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            name=excluded.name,
+            set_name=excluded.set_name,
+            set_id=excluded.set_id,
+            number=excluded.number,
+            printed_total=excluded.printed_total,
+            rarity=CASE WHEN excluded.rarity != '' THEN excluded.rarity ELSE cards.rarity END,
+            set_year=COALESCE(excluded.set_year, cards.set_year),
+            image_small=CASE WHEN excluded.image_small != '' THEN excluded.image_small ELSE cards.image_small END,
+            image_large=CASE WHEN excluded.image_large != '' THEN excluded.image_large ELSE cards.image_large END,
+            dex_id=CASE WHEN excluded.dex_id != '' THEN excluded.dex_id ELSE cards.dex_id END,
+            prices_json=CASE WHEN excluded.prices_json != '{}' THEN excluded.prices_json ELSE cards.prices_json END,
+            price_updated=CASE WHEN excluded.price_updated != '' THEN excluded.price_updated ELSE cards.price_updated END,
+            price_source=CASE WHEN excluded.price_source != '' THEN excluded.price_source ELSE cards.price_source END,
+            tcgplayer_url=CASE WHEN excluded.tcgplayer_url != '' THEN excluded.tcgplayer_url ELSE cards.tcgplayer_url END
+        """,
+        (
+            card.id,
+            card.name,
+            card.set_name,
+            card.set_id,
+            card.number,
+            card.printed_total,
+            card.rarity,
+            card.set_year,
+            card.image_small,
+            card.image_large,
+            card.dex_id,
+            json.dumps(card.prices) if card.prices else "{}",
+            card.price_updated,
+            card.price_source,
+            card.tcgplayer_url,
+        ),
+    )
+
+
+def mark_set(
+    connection: sqlite3.Connection,
+    *,
+    set_id: str,
+    name: str,
+    status: str,
+    source: str,
+    card_count: int,
+    note: str,
+    prices_checked: int,
+) -> None:
+    connection.execute(
+        """
+        INSERT INTO sets (id, name, status, source, card_count, note, prices_checked)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            name=excluded.name,
+            status=excluded.status,
+            source=excluded.source,
+            card_count=excluded.card_count,
+            note=excluded.note,
+            prices_checked=excluded.prices_checked
+        """,
+        (set_id, name, status, source, card_count, note[:300], prices_checked),
     )
