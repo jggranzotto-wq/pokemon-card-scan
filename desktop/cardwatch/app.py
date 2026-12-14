@@ -40,7 +40,7 @@ from .detect import draw_detection
 from .features import decode_image
 from .hotkeys import HotkeyBridge, start_windows_hotkeys
 from .http_util import get_bytes
-from .identify import FrameMatch, WatchSession
+from .identify import FrameMatch, WatchSession, _name_agrees
 from .panel import PricePanel
 from .pricing import fetch_usd_cad, quote_collectr
 
@@ -396,7 +396,8 @@ class MainWindow(QMainWindow):
                 with self.index_lock:
                     index = self.index
                     # OCR on a forced scan and about once a second. Visual matching runs every frame.
-                    match, event = self.session.push(frame, index, ocr=force or self._ticks % 4 == 0, force=force)
+                    # Read the name on every detected frame. A legible name is what stops a stale card staying up.
+                    match, event = self.session.push(frame, index, ocr=True, force=force)
                 color = (80, 220, 140) if match.status == "matched" else (80, 180, 255)
                 preview = draw_detection(frame, match.detection, color)
             except Exception as error:
@@ -476,11 +477,19 @@ class MainWindow(QMainWindow):
         )
         if replace_override:
             self.user_override = False
+        name_replaces_stale = (
+            bool(match.ocr_name)
+            and _name_agrees(match.ocr_name, incoming.name)
+            and self.panel.card is not None
+            and not _name_agrees(match.ocr_name, self.panel.card.name)
+        )
+        if name_replaces_stale:
+            self.user_override = False
         if self.user_override:
             self.panel.update_live(match)
             return
         locked = self.session.locked_id
-        if locked is None:
+        if locked is None or name_replaces_stale:
             show_new = self.panel.card is None or self.panel.card.id != incoming.id
         else:
             show_new = event == "new_lock"

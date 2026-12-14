@@ -79,6 +79,12 @@ class CardIndex:
         rows = self._by_name.get(name.casefold(), [])
         return [self.cards[row] for row in rows]
 
+    def all_names(self) -> list[str]:
+        seen: dict[str, str] = {}
+        for card in self.cards:
+            seen.setdefault(card.name.casefold(), card.name)
+        return list(seen.values())
+
     def search_text(self, text: str, limit: int = 20) -> list[CatalogCard]:
         query = text.strip().casefold()
         if len(query) < 2:

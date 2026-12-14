@@ -48,10 +48,84 @@ def tesseract_command() -> str | None:
     return None
 
 
+def _read_text(image: np.ndarray, config: str) -> str:
+    import pytesseract
+
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image
+    large = cv2.resize(gray, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
+    binary = cv2.threshold(large, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1]
+    plain = pytesseract.image_to_string(large, config=config)
+    punched = pytesseract.image_to_string(binary, config=config)
+    # Prefer the read that kept more letters. Otsu often wipes a holo name bar.
+    def letters(value: str) -> int:
+        return len(re.findall(r"[A-Za-z]", value))
+
+    return plain if letters(plain) >= letters(punched) else punched
+
+
 def _prepare(image: np.ndarray) -> np.ndarray:
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image
     gray = cv2.resize(gray, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
     return cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1]
+
+
+def _edit_distance(left: str, right: str) -> int:
+    if abs(len(left) - len(right)) > 2:
+        return 99
+    prev = list(range(len(right) + 1))
+    for i, ch in enumerate(left, start=1):
+        cur = [i]
+        for j, other in enumerate(right, start=1):
+            cur.append(min(cur[-1] + 1, prev[j] + 1, prev[j - 1] + (ch != other)))
+        prev = cur
+    return prev[-1]
+
+
+def catalog_name_in_text(text: str, names: list[str]) -> str | None:
+    """Longest catalog name that the OCR text actually contains, with a one-edit fallback."""
+    folded = re.sub(r"[^a-z0-9]+", " ", (text or "").casefold()).strip()
+    if not folded:
+        return None
+    padded = f" {folded} "
+    best: str | None = None
+    for name in names:
+        token = re.sub(r"[^a-z0-9]+", " ", name.casefold()).strip()
+        if len(token) < 4:
+            continue
+        if f" {token} " in padded and (best is None or len(token) > len(best)):
+            best = name
+    if best:
+        return best
+    ocr_tokens = [part for part in folded.split() if len(part) >= 6]
+    for name in names:
+        token = re.sub(r"[^a-z0-9]+", "", name.casefold())
+        if len(token) < 6:
+            continue
+        for word in ocr_tokens:
+            if _edit_distance(word, token) <= 1:
+                return name
+    return None
+
+
+def read_scene(bgr: np.ndarray) -> OcrRead:
+    """OCR the whole frame. The name is often readable even when the card quad is clipped."""
+    command = tesseract_command()
+    if not command:
+        return OcrRead("", "", "", "", False)
+    try:
+        import pytesseract
+    except ImportError:
+        return OcrRead("", "", "", "", False)
+    pytesseract.pytesseract.tesseract_cmd = command
+    height, width = bgr.shape[:2]
+    scale = 900 / max(width, 1)
+    small = cv2.resize(bgr, (max(1, int(width * scale)), max(1, int(height * scale))), interpolation=cv2.INTER_AREA)
+    gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+    try:
+        text = pytesseract.image_to_string(gray, config="--psm 6")
+    except Exception:
+        return OcrRead("", "", "", "", False)
+    return _pack_ocr(text, text)
 
 
 def read_card(bgr: np.ndarray) -> OcrRead:
@@ -63,18 +137,19 @@ def read_card(bgr: np.ndarray) -> OcrRead:
     except ImportError:
         return OcrRead("", "", "", "", False)
     pytesseract.pytesseract.tesseract_cmd = command
-    name_img = _prepare(crop_frac(bgr, (0.08, 0.02, 0.78, 0.12)))
-    number_img = _prepare(crop_frac(bgr, (0.45, 0.86, 0.50, 0.12)))
+    name_crop = crop_frac(bgr, (0.06, 0.015, 0.72, 0.16))
+    number_crop = crop_frac(bgr, (0.40, 0.82, 0.56, 0.16))
     try:
-        name_text = pytesseract.image_to_string(name_img, config="--psm 7")
-        number_text = pytesseract.image_to_string(
-            number_img,
-            config="--psm 7 -c tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/",
-        )
+        name_text = _read_text(name_crop, "--psm 7")
+        number_text = _read_text(number_crop, "--psm 7 -c tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/")
     except Exception:
         return OcrRead("", "", "", "", False)
     text = f"{name_text}\n{number_text}"
-    match = _NUMBER.search(number_text) or _NUMBER.search(name_text)
+    return _pack_ocr(name_text, text)
+
+
+def _pack_ocr(name_text: str, text: str) -> OcrRead:
+    match = _NUMBER.search(text) or _NUMBER.search(name_text)
     number = ""
     total = ""
     if match:

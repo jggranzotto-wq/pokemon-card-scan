@@ -43,6 +43,13 @@ def _order_quad(pts: np.ndarray) -> np.ndarray:
     return ordered
 
 
+def inset_polygon(polygon: np.ndarray, fraction: float) -> np.ndarray:
+    """Pull corners toward the center so a sleeve border is less of the warp."""
+    pts = np.asarray(polygon, dtype=np.float32).reshape(-1, 2)
+    center = pts.mean(axis=0)
+    return center + (pts - center) * (1.0 - fraction)
+
+
 def warp_quad(image: np.ndarray, quad: np.ndarray) -> np.ndarray | None:
     src = _order_quad(quad)
     width = float(np.linalg.norm(src[1] - src[0]))
@@ -108,21 +115,59 @@ def _edge_mask(bgr: np.ndarray) -> np.ndarray:
     return cv2.morphologyEx(edges, cv2.MORPH_CLOSE, kernel, iterations=2)
 
 
-def _center_windows(width: int, height: int) -> list[tuple[np.ndarray, float]]:
-    windows: list[tuple[np.ndarray, float]] = []
-    for scale in (0.55, 0.72, 0.88):
+def _rect_sum(integral: np.ndarray, x: int, y: int, width: int, height: int) -> float:
+    x2 = x + width
+    y2 = y + height
+    return float(integral[y2, x2] - integral[y, x2] - integral[y2, x] + integral[y, x])
+
+
+def _search_windows(bgr: np.ndarray) -> list[tuple[np.ndarray, float]]:
+    """Card-shaped windows anywhere in the frame, not only the center."""
+    height, width = bgr.shape[:2]
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    edges = cv2.Canny(gray, 40, 120).astype(np.float32)
+    hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+    saturated = (hsv[:, :, 1] > 36).astype(np.float32)
+    edge_integral = cv2.integral(edges)
+    sat_integral = cv2.integral(saturated)
+    found: list[tuple[float, np.ndarray]] = []
+    for scale in (0.40, 0.55, 0.70, 0.84):
         card_h = int(height * scale)
         card_w = int(card_h * CARD_ASPECT)
-        if card_w < 40 or card_h < 56 or card_w >= width or card_h >= height:
+        if card_w < 48 or card_h < 64 or card_w >= width or card_h >= height:
             continue
-        x = (width - card_w) // 2
-        y = (height - card_h) // 2
-        quad = np.array(
-            [[x, y], [x + card_w, y], [x + card_w, y + card_h], [x, y + card_h]],
-            dtype=np.float32,
-        )
-        windows.append((quad, 0.35 + 0.05 * scale))
-    return windows
+        step_x = max(16, card_w // 5)
+        step_y = max(16, card_h // 5)
+        margin = max(4, int(min(card_w, card_h) * 0.07))
+        best_here = 0.0
+        best_quad = None
+        for y in range(0, height - card_h + 1, step_y):
+            for x in range(0, width - card_w + 1, step_x):
+                inner_w = card_w - 2 * margin
+                inner_h = card_h - 2 * margin
+                if inner_w < 8 or inner_h < 8:
+                    continue
+                outer_edge = _rect_sum(edge_integral, x, y, card_w, card_h)
+                inner_edge = _rect_sum(edge_integral, x + margin, y + margin, inner_w, inner_h)
+                border_area = card_w * card_h - inner_w * inner_h
+                border_density = (outer_edge - inner_edge) / border_area
+                sat_mean = _rect_sum(sat_integral, x + margin, y + margin, inner_w, inner_h) / (inner_w * inner_h)
+                if sat_mean < 0.22 or border_density < 8:
+                    continue
+                score = border_density * (0.35 + sat_mean)
+                if score > best_here:
+                    best_here = score
+                    best_quad = np.array(
+                        [[x, y], [x + card_w, y], [x + card_w, y + card_h], [x, y + card_h]],
+                        dtype=np.float32,
+                    )
+        if best_quad is not None:
+            found.append((best_here, best_quad))
+    if not found:
+        return []
+    found.sort(key=lambda item: item[0], reverse=True)
+    top = found[0][0] or 1.0
+    return [(quad, 0.45 + 0.5 * (score / top)) for score, quad in found[:4]]
 
 
 def _dedupe(quads: list[tuple[np.ndarray, float]]) -> list[tuple[np.ndarray, float]]:
@@ -152,15 +197,16 @@ def detect_candidates(frame: np.ndarray, limit: int = 4) -> list[Detection]:
         small = cv2.resize(frame, (int(width * scale), int(height * scale)), interpolation=cv2.INTER_AREA)
 
     area = float(small.shape[0] * small.shape[1])
-    quads = _quads_from_mask(_saturation_mask(small), area)
-    quads.extend(_quads_from_mask(_edge_mask(small), area))
+    contours = _quads_from_mask(_saturation_mask(small), area)
+    contours.extend(_quads_from_mask(_edge_mask(small), area))
     if min(small.shape[0], small.shape[1]) / max(small.shape[0], small.shape[1]) >= 0.62:
         h, w = small.shape[:2]
         full = np.array([[0, 0], [w - 1, 0], [w - 1, h - 1], [0, h - 1]], dtype=np.float32)
-        quads.append((full, 0.55 if _aspect_score(w, h) else 0.2))
-    quads.extend(_center_windows(small.shape[1], small.shape[0]))
-    quads.sort(key=lambda item: item[1], reverse=True)
-    quads = _dedupe(quads)
+        contours.append((full, 0.55 if _aspect_score(w, h) else 0.2))
+    contours.sort(key=lambda item: item[1], reverse=True)
+    searched = _search_windows(small)
+    # Keep both kinds. A high window score must not hide a real card outline.
+    quads = _dedupe(contours[:3] + searched[:3])
 
     detections: list[Detection] = []
     for quad, score in quads[: max(limit, 1)]:

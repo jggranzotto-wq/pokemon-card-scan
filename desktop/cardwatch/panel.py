@@ -180,7 +180,10 @@ class PricePanel(QWidget):
         self._confidence = match.confidence
         self._status = match.status
         if match.status == "no_card" and self.card is not None:
-            self.banner.setText("Nothing readable in frame. The last card stays up so the price does not flicker off.")
+            if match.detection is not None:
+                self.banner.setText("A card is in frame but not identified. The price above is the previous card, not this one.")
+            else:
+                self.banner.setText("Nothing readable in frame. The last card stays up so the price does not flicker off.")
             self.banner.setStyleSheet("background:#24262e;color:#d5d8e0;padding:8px;border-radius:6px;")
             return
         if not self._searching:

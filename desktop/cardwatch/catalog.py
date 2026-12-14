@@ -306,13 +306,55 @@ def _download_image(url: str) -> bytes | None:
         return None
 
 
+def _apply_tcgdex_prices(card: CatalogCard, body: object) -> bool:
+    prices, updated = prices_from_tcgdex(body)
+    if not prices:
+        return False
+    card.prices = prices
+    card.price_updated = updated
+    card.price_source = "tcgdex"
+    return True
+
+
+def _tcgdex_by_name(card: CatalogCard) -> bool:
+    """pokemontcg.io ids and TCGdex ids differ. Search the name, then the collector number."""
+    if not card.name:
+        return False
+    try:
+        found = get_json(f"{TCGDEX}/cards?name=eq:{quote(card.name)}", attempts=2, timeout=15)
+    except Exception:
+        return False
+    if not isinstance(found, list):
+        return False
+    wanted = card.number.lstrip("0") or card.number
+    matches = []
+    for item in found:
+        if not isinstance(item, dict) or not item.get("id"):
+            continue
+        local = str(item.get("localId") or "")
+        local_number = str(int(local)) if local.isdigit() else local
+        if wanted and (local_number == wanted or local.upper() == card.number.upper()):
+            matches.append(str(item["id"]))
+    if not matches and len(found) == 1 and isinstance(found[0], dict) and found[0].get("id"):
+        matches = [str(found[0]["id"])]
+    for dex_id in matches[:4]:
+        try:
+            body = get_json(f"{TCGDEX}/cards/{quote(dex_id, safe='.-')}", attempts=2, timeout=15)
+        except Exception:
+            continue
+        if _apply_tcgdex_prices(card, body):
+            card.dex_id = card.dex_id or dex_id
+            return True
+    return False
+
+
 def refresh_card_price(card: CatalogCard, api_key: str = "") -> CatalogCard:
     """Fill a missing price from pokemontcg.io, then from TCGdex. Keeps a real snapshot only."""
     if card.prices:
         return card
     headers = _headers(api_key)
     try:
-        body = get_json(f"{POKEMON_TCG}/cards/{card.id}", headers=headers, attempts=3)
+        body = get_json(f"{POKEMON_TCG}/cards/{quote(card.id, safe='')}", headers=headers, attempts=2, timeout=12)
         if isinstance(body, dict) and isinstance(body.get("data"), dict):
             prices, updated, url = clean_tcgplayer_prices(body["data"].get("tcgplayer"))
             if prices:
@@ -323,16 +365,16 @@ def refresh_card_price(card: CatalogCard, api_key: str = "") -> CatalogCard:
                 return card
     except Exception:
         pass
-    dex_id = card.dex_id or card.id
-    try:
-        body = get_json(f"{TCGDEX}/cards/{dex_id}", attempts=3)
-        prices, updated = prices_from_tcgdex(body)
-        if prices:
-            card.prices = prices
-            card.price_updated = updated
-            card.price_source = "tcgdex"
-    except Exception:
-        pass
+    for dex_id in [card.dex_id, card.id]:
+        if not dex_id:
+            continue
+        try:
+            body = get_json(f"{TCGDEX}/cards/{quote(dex_id, safe='.-')}", attempts=2, timeout=12)
+        except Exception:
+            continue
+        if _apply_tcgdex_prices(card, body):
+            return card
+    _tcgdex_by_name(card)
     return card
 
 

@@ -8,8 +8,8 @@ import cv2
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from cardwatch.cards import open_db
-from cardwatch.catalog import sync_catalog
+from cardwatch.cards import CatalogCard, open_db
+from cardwatch.catalog import refresh_card_price, sync_catalog
 
 
 def _png() -> bytes:
@@ -91,6 +91,49 @@ class CatalogSyncTests(unittest.TestCase):
             self.assertEqual(again["hashed"], 0)
             self.assertEqual(again["cached"], 1)
             self.assertEqual(again_calls, ["boom"])
+
+    def test_shown_card_price_uses_tcgdex_when_pokemontcg_fails(self):
+        import cardwatch.catalog as catalog
+
+        def fake_get(url, **_kwargs):
+            if "pokemontcg.io" in url:
+                raise RuntimeError("HTTP 502")
+            if "name=eq:" in url:
+                return [{"id": "sv08.5-040", "name": "Sylveon", "localId": "040"}]
+            return {
+                "variants_detailed": [
+                    {
+                        "pricing": {
+                            "tcgplayer": {
+                                "updated": "2026-12-13T00:00:00Z",
+                                "holofoil": {"marketPrice": 2.4, "lowPrice": 1.0, "midPrice": 2.0, "highPrice": 4.0},
+                            }
+                        }
+                    }
+                ]
+            }
+
+        card = CatalogCard(
+            id="sv8pt5-40",
+            name="Sylveon",
+            set_name="Prismatic Evolutions",
+            set_id="sv8pt5",
+            number="40",
+            printed_total="131",
+            rarity="Rare",
+            set_year=2025,
+            image_small="",
+            image_large="",
+        )
+        original = catalog.get_json
+        catalog.get_json = fake_get
+        try:
+            refresh_card_price(card)
+        finally:
+            catalog.get_json = original
+        self.assertEqual(card.price_source, "tcgdex")
+        self.assertEqual(card.prices["holofoil"]["market"], 2.4)
+        self.assertEqual(card.price_updated, "2026-12-13")
 
 
 if __name__ == "__main__":
