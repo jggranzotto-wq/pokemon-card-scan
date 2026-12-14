@@ -40,6 +40,9 @@ jobs:
       - name: Build CardWatch.exe
         shell: pwsh
         run: powershell -ExecutionPolicy Bypass -File desktop/build_windows.ps1
+      - name: Smoke test CardWatch.exe
+        shell: pwsh
+        run: powershell -ExecutionPolicy Bypass -File desktop/smoke-exe.ps1 -Exe desktop\dist\CardWatch.exe
       - uses: actions/upload-artifact@v4
         with:
           name: CardWatch-windows

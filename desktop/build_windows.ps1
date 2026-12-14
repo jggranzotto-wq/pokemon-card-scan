@@ -19,4 +19,5 @@ $env:QT_QPA_PLATFORM = "offscreen"
 python -m unittest discover -s tests -v
 python -m cardwatch --self-check
 pyinstaller --noconfirm --clean CardWatch.spec
+& "$PSScriptRoot\smoke-exe.ps1" -Exe "$PSScriptRoot\dist\CardWatch.exe"
 Write-Host "Built $PSScriptRoot\dist\CardWatch.exe"

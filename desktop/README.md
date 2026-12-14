@@ -27,7 +27,7 @@ powershell -ExecutionPolicy Bypass -File desktop\build_windows.ps1
 
 The script installs the Python packages, Tesseract OCR (via Chocolatey if it is missing), runs the tests, and writes `desktop\dist\CardWatch.exe`.
 
-GitHub Actions does the same on `windows-latest` (`.github/workflows/windows-desktop.yml`). Every pull request uploads `CardWatch.exe` as the `CardWatch-windows` artifact. Pushing a tag named `desktop-v1.0.0` (the `desktop-v*` pattern) also attaches that exe to a GitHub release.
+GitHub Actions does the same on `windows-latest` (`.github/workflows/windows-desktop.yml`). Every pull request uploads `CardWatch.exe` as the `CardWatch-windows` artifact. Pushing a tag named `desktop-v1.0.1` (any `desktop-v*` tag) also attaches that exe to a GitHub release. The workflow refuses to upload the exe unless `CardWatch.exe --selftest` exits 0. That flag imports every module and is what catches a broken frozen entry point.
 
 The app runs from source on Windows or Linux while you are developing it:
 
