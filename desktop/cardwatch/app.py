@@ -41,6 +41,7 @@ from .features import decode_image
 from .hotkeys import HotkeyBridge, start_windows_hotkeys
 from .http_util import get_bytes
 from .identify import FrameMatch, WatchSession, _name_agrees
+from .manual_lock import ManualLock
 from .panel import PricePanel
 from .pricing import fetch_usd_cad, quote_collectr
 
@@ -171,6 +172,7 @@ class MainWindow(QMainWindow):
         self.force = False
         self._ticks = 0
         self.user_override = False
+        self.manual = ManualLock()
         self._preview = None
         self._match: FrameMatch | None = None
         self._event = "hold"
@@ -197,6 +199,7 @@ class MainWindow(QMainWindow):
         self.panel = PricePanel()
         self.panel.bind_index(self.index)
         self.panel.manual_card.connect(self._manual_card)
+        self.panel.unlock_clicked.connect(self._unlock)
         self.panel.needs_collectr.connect(self._queue_collectr)
         self.panel.add_clicked.connect(self._add_to_collection)
 
@@ -230,7 +233,7 @@ class MainWindow(QMainWindow):
             self.settings_button,
         ):
             bar.addWidget(button)
-        self.quick = QCheckBox("F8 freezes the frame and scans it. F9 starts or stops. Global on Windows.")
+        self.quick = QCheckBox("F8 freezes and scans. F9 starts or stops. F10 unlocks a manual pick. Global on Windows.")
         self.quick.setEnabled(False)
 
         left = QWidget()
@@ -250,9 +253,11 @@ class MainWindow(QMainWindow):
 
         QShortcut(QKeySequence("F8"), self, self._force)
         QShortcut(QKeySequence("F9"), self, self._toggle)
+        QShortcut(QKeySequence("F10"), self, self._unlock)
         bridge = HotkeyBridge(self)
         bridge.force_scan.connect(self._force)
         bridge.toggle_watch.connect(self._toggle)
+        bridge.unlock.connect(self._unlock)
         start_windows_hotkeys(bridge)
 
         self.timer = QTimer(self)
@@ -462,6 +467,10 @@ class MainWindow(QMainWindow):
             self.panel.set_collectr(quote[1])
         if priced is not None:
             self._apply_price(priced)
+        if self.manual.active:
+            if match is not None:
+                self.panel.update_live(match)
+            return
         if match is None or match.best is None:
             if match is not None:
                 self.panel.update_live(match)
@@ -504,9 +513,16 @@ class MainWindow(QMainWindow):
             self._refresh_fx()
 
     def _manual_card(self, card: CatalogCard) -> None:
+        self.manual.lock(card.id)
         self.user_override = True
-        self._queue_image(card)
+        self.panel.set_manual_lock(True)
         self._queue_price(card)
+
+    def _unlock(self) -> None:
+        self.manual.unlock()
+        self.user_override = False
+        self.panel.set_manual_lock(False)
+        self._notify("Automatic detection resumed.")
 
     def _apply_price(self, card: CatalogCard) -> None:
         for stored in self.index.cards:

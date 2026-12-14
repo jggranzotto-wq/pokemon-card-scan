@@ -13,11 +13,13 @@ WM_HOTKEY = 0x0312
 MOD_NOREPEAT = 0x4000
 VK_F8 = 0x77
 VK_F9 = 0x78
+VK_F10 = 0x79
 
 
 class HotkeyBridge(QObject):
     force_scan = Signal()
     toggle_watch = Signal()
+    unlock = Signal()
 
 
 def start_windows_hotkeys(bridge: HotkeyBridge) -> threading.Thread | None:
@@ -32,9 +34,9 @@ def _loop(bridge: HotkeyBridge) -> None:
     user32 = ctypes.windll.user32
     user32.RegisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_uint, ctypes.c_uint]
     user32.RegisterHotKey.restype = wintypes.BOOL
-    if not user32.RegisterHotKey(None, 1, MOD_NOREPEAT, VK_F8):
-        return
+    user32.RegisterHotKey(None, 1, MOD_NOREPEAT, VK_F8)
     user32.RegisterHotKey(None, 2, MOD_NOREPEAT, VK_F9)
+    user32.RegisterHotKey(None, 3, MOD_NOREPEAT, VK_F10)
     message = wintypes.MSG()
     while user32.GetMessageW(ctypes.byref(message), None, 0, 0) != 0:
         if message.message == WM_HOTKEY:
@@ -42,5 +44,7 @@ def _loop(bridge: HotkeyBridge) -> None:
                 bridge.force_scan.emit()
             elif message.wParam == 2:
                 bridge.toggle_watch.emit()
+            elif message.wParam == 3:
+                bridge.unlock.emit()
         user32.TranslateMessage(ctypes.byref(message))
         user32.DispatchMessageW(ctypes.byref(message))

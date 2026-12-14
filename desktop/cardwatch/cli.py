@@ -21,8 +21,10 @@ def import_all() -> None:
     import cardwatch.hotkeys  # noqa: F401
     import cardwatch.http_util  # noqa: F401
     import cardwatch.identify  # noqa: F401
+    import cardwatch.manual_lock  # noqa: F401
     import cardwatch.ocr  # noqa: F401
     import cardwatch.panel  # noqa: F401
+    import cardwatch.thumbs  # noqa: F401
     import cardwatch.pricing  # noqa: F401
     import cardwatch.selfcheck  # noqa: F401
     import cardwatch.simulate  # noqa: F401
@@ -53,7 +55,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--sets", default="", help="Comma-separated pokemontcg.io set ids for --sync.")
     args = parser.parse_args(argv)
     if args.selftest or args.version:
+        import os
+        import tempfile
+
+        if args.selftest and not os.environ.get("CARDWATCH_DATA_DIR"):
+            os.environ["CARDWATCH_DATA_DIR"] = tempfile.mkdtemp(prefix="cardwatch-selftest-")
         import_all()
+        if args.selftest:
+            from .manual_lock import exercise_manual_lock
+            from .thumbs import exercise_thumb_cache
+
+            exercise_thumb_cache()
+            exercise_manual_lock()
         _emit(f"CardWatch {__version__}")
         return 0
     if args.self_check:

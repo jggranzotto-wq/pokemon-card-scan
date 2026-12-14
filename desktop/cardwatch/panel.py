@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QPixmap
+import threading
+
+from PySide6.QtCore import Qt, QSize, Signal
+from PySide6.QtGui import QColor, QIcon, QImage, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -19,8 +21,16 @@ from PySide6.QtWidgets import (
 )
 
 from .cards import CardIndex, CatalogCard
+from .http_util import get_bytes
 from .identify import Candidate, FrameMatch
 from .pricing import GRADES, VARIANTS, PriceView, Quote, build_price_view, default_variant
+from .thumbs import recall, remember
+
+
+def _placeholder_icon() -> QIcon:
+    pixmap = QPixmap(46, 64)
+    pixmap.fill(QColor("#2a2e3a"))
+    return QIcon(pixmap)
 
 
 def confidence_word(confidence: float, status: str) -> str:
@@ -40,7 +50,9 @@ def confidence_word(confidence: float, status: str) -> str:
 class PricePanel(QWidget):
     needs_collectr = Signal(object, str)
     manual_card = Signal(object)
+    unlock_clicked = Signal()
     add_clicked = Signal()
+    thumb_ready = Signal(str, bytes)
 
     def __init__(self) -> None:
         super().__init__()
@@ -55,6 +67,10 @@ class PricePanel(QWidget):
         self._status = "no_card"
         self._confidence = 0.0
         self._searching = False
+        self.manual_locked = False
+        self._placeholder = _placeholder_icon()
+        self._thumb_jobs: set[str] = set()
+        self.thumb_ready.connect(self._apply_thumb)
 
         self.banner = QLabel("Point a region at a card.")
         self.banner.setWordWrap(True)
@@ -100,10 +116,17 @@ class PricePanel(QWidget):
         self.cad_toggle.toggled.connect(self._toggle_cad)
 
         self.search = QLineEdit()
-        self.search.setPlaceholderText("Find a printing by name or number")
+        self.search.setPlaceholderText("Type a name or number, then click a result to lock it")
         self.search.textChanged.connect(self._search)
+        self.search.returnPressed.connect(self._lock_first_result)
         self.alts = QListWidget()
+        self.alts.setIconSize(QSize(46, 64))
+        self.alts.setSpacing(4)
         self.alts.itemClicked.connect(self._alt_clicked)
+        self.alts.itemDoubleClicked.connect(self._alt_clicked)
+        self.unlock_button = QPushButton("Unlock (F10)")
+        self.unlock_button.setEnabled(False)
+        self.unlock_button.clicked.connect(self.unlock_clicked.emit)
         self.add_button = QPushButton("Add to collection")
         self.add_button.clicked.connect(self.add_clicked.emit)
 
@@ -130,6 +153,7 @@ class PricePanel(QWidget):
         layout.addWidget(self.cad_toggle)
         layout.addWidget(self.search)
         layout.addWidget(self.alts, 1)
+        layout.addWidget(self.unlock_button)
         layout.addWidget(self.add_button)
         self._apply_style()
 
@@ -173,12 +197,25 @@ class PricePanel(QWidget):
             self._confidence = match.confidence
             self._status = match.status
             self._fill_alts(match.alternatives)
+        self.image.setText("Loading image…")
+        self.image.setPixmap(QPixmap())
+        self._request_thumb(card)
         self._render()
         self.needs_collectr.emit(card, self.grade.currentText())
+
+    def set_manual_lock(self, locked: bool) -> None:
+        self.manual_locked = locked
+        self.unlock_button.setEnabled(locked)
+        self._render_banner()
 
     def update_live(self, match: FrameMatch) -> None:
         self._confidence = match.confidence
         self._status = match.status
+        if self.manual_locked:
+            if not self._searching:
+                self._fill_alts(match.alternatives)
+            self._render_banner()
+            return
         if match.status == "no_card" and self.card is not None:
             if match.detection is not None:
                 self.banner.setText("A card is in frame but not identified. The price above is the previous card, not this one.")
@@ -231,22 +268,77 @@ class PricePanel(QWidget):
             return
         self.alts.clear()
         self._alt_cards = {}
+        shown = []
         for card in self._index.search_text(query):
-            self._alt_cards[card.id] = card
-            self.alts.addItem(QListWidgetItem(f"{card.name} · {card.set_name} · {card.printed_number}"))
-            self.alts.item(self.alts.count() - 1).setData(Qt.UserRole, card.id)
+            shown.append(card)
+            self._add_row(card, f"{card.name} · {card.set_name} · {card.printed_number}")
+        self._request_many(shown)
 
     def _fill_alts(self, alternatives: list[Candidate]) -> None:
         self.alts.clear()
         self._alt_cards = {}
+        shown = []
         for candidate in alternatives:
             card = candidate.card
-            self._alt_cards[card.id] = card
+            shown.append(card)
             percent = max(0, min(100, int(round((1.0 - candidate.distance / 0.42) * 100))))
-            label = f"{percent}%  {card.name} · {card.set_name} · {card.printed_number}"
-            item = QListWidgetItem(label)
-            item.setData(Qt.UserRole, card.id)
-            self.alts.addItem(item)
+            self._add_row(card, f"{percent}%  {card.name} · {card.set_name} · {card.printed_number}")
+        self._request_many(shown)
+
+    def _add_row(self, card: CatalogCard, label: str) -> None:
+        self._alt_cards[card.id] = card
+        item = QListWidgetItem(self._placeholder, label)
+        item.setData(Qt.UserRole, card.id)
+        item.setSizeHint(QSize(0, 72))
+        self.alts.addItem(item)
+
+    def _request_many(self, cards: list[CatalogCard]) -> None:
+        for card in cards:
+            self._request_thumb(card)
+
+    def _request_thumb(self, card: CatalogCard) -> None:
+        cached = recall(card.id)
+        if cached:
+            self._apply_thumb(card.id, cached)
+            return
+        if card.id in self._thumb_jobs:
+            return
+        url = card.image_small or card.image_large
+        if not url:
+            return
+        self._thumb_jobs.add(card.id)
+
+        def work() -> None:
+            try:
+                data = get_bytes(url, headers={"Accept": "image/*"}, timeout=20, attempts=2)
+                remember(card.id, data)
+            except Exception:
+                data = b""
+            self._thumb_jobs.discard(card.id)
+            if data:
+                self.thumb_ready.emit(card.id, data)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _apply_thumb(self, card_id: str, data: bytes) -> None:
+        pixmap = QPixmap()
+        if not pixmap.loadFromData(data):
+            image = QImage.fromData(data)
+            if image.isNull():
+                return
+            pixmap = QPixmap.fromImage(image)
+        icon = QIcon(pixmap.scaled(46, 64, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        for row in range(self.alts.count()):
+            item = self.alts.item(row)
+            if item is not None and item.data(Qt.UserRole) == card_id:
+                item.setIcon(icon)
+        if self.card is not None and self.card.id == card_id:
+            self.set_image(pixmap)
+
+    def _lock_first_result(self) -> None:
+        item = self.alts.item(0)
+        if item is not None:
+            self._alt_clicked(item)
 
     def _alt_clicked(self, item: QListWidgetItem) -> None:
         card = self._alt_cards.get(item.data(Qt.UserRole))
@@ -273,6 +365,10 @@ class PricePanel(QWidget):
     def _render_banner(self) -> None:
         if self.card is None:
             self.banner.setText("Point a region at a card. Nothing is priced until a card is in frame.")
+            return
+        if self.manual_locked:
+            self.banner.setText("📌  Locked (manual). Auto-detect will not replace this card. Unlock with F10.")
+            self.banner.setStyleSheet("background:#1c2740;color:#d6e4ff;padding:8px;border-radius:6px;")
             return
         word = confidence_word(self._confidence, self._status)
         if self._status == "matched":
@@ -317,7 +413,8 @@ class PricePanel(QWidget):
     def _apply_style(self) -> None:
         self.setStyleSheet(
             """
-            QLabel { color: #e7e9ef; }
+            QWidget { background: #12141a; color: #e7e9ef; }
+            QLabel { color: #e7e9ef; background: transparent; }
             QLabel#cardName { font-size: 20px; font-weight: 700; }
             QLabel#price { font-size: 28px; font-weight: 700; }
             QLabel#cardImage { background: #1b1e27; border-radius: 8px; color: #9aa0ad; }
