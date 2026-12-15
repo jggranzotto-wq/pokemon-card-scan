@@ -45,7 +45,7 @@ python -m cardwatch --sync --sets base1,sv3pt5
 1. Put the auction video on screen. The card should be mostly visible, not a sliver at the edge.
 2. **Select region** and drag around the video. **Select window** (Windows only) grabs a whole window, which is useful when the video is the window.
 3. **Start watching**, or press **F9**. On Windows, F8, F9, and F10 are global, so they work while Chrome is focused.
-4. When the same card stays confident for about half a second to a second, the side panel locks it: name, set, number, image, and price. Each candidate row shows a small thumbnail next to the name, set, number, and confidence.
+4. When the same card stays confident for about half a second to a second, the side panel locks it: name, set, number, image, and price. The card art is scaled to fit with the name underneath it, not drawn on top of the picture. Candidates sit under the preview, each with a thumbnail, name, set, number, and confidence. The window opens at 1280×800 (or smaller, if the screen is smaller) and remembers its size and the splitter.
 5. **F8** grabs one frame, runs OCR as well, and freezes the picture so you can read the price while the host moves on. **Resume live** continues. Freeze still works after a manual pick.
 6. If two printings are close, the banner says **Check this card** and lists alternatives. Click or double-click a row to pin that card. The banner says **Locked (manual)** and auto-detect will not replace it. **Unlock** or **F10** returns to automatic detection. The search box finds a name or number in the local catalog and locks the first result on Enter. Variant and grade still apply to the pinned card.
 
@@ -124,5 +124,6 @@ python scripts/eval_stream.py
 - A set that comes back empty, or whose request fails, is logged and skipped. The cards already saved stay in `%APPDATA%\CardWatch\catalog.sqlite`. Run **Download catalog** again to continue. Prices for cards listed from TCGdex are filled from pokemontcg.io in the background, and again when the card is on screen if that snapshot was missing. The line shows which source and which date.
 - Screen capture cannot see DRM-black frames. Browser video such as Whatnot is normally visible to a region grab.
 - Thumbnails come from the catalog image URL (pokemontcg.io `images.small` or the TCGdex image). They download once into `%APPDATA%\CardWatch\thumbs` and are reused. A gray placeholder stays up while a thumb loads or if the image fails. The first view of a card needs a network request; later views do not.
+- Unlock and Add to collection stay pinned at the bottom of the price panel. The rest of that panel scrolls. Collectr's longer "not connected" note is the tooltip on the short Collectr line, and the same text is in Settings.
 - The exe is unsigned. Global hotkeys are Windows-only; on other systems F8, F9, and F10 work while the CardWatch window is focused.
 - Collectr prices exist only after you bring your own official API key. This app does not scrape Collectr.

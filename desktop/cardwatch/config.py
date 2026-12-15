@@ -28,6 +28,8 @@ DEFAULTS = {
     "usd_cad_rate": "",
     "show_cad": True,
     "region": None,
+    "window": None,
+    "splitter": None,
 }
 
 

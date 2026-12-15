@@ -9,11 +9,10 @@ from dataclasses import replace
 
 import cv2
 import numpy as np
-from PySide6.QtCore import QPoint, QRect, Qt, QTimer, Signal
+from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QKeySequence, QPainter, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
-    QCheckBox,
     QDialog,
     QDialogButtonBox,
     QFormLayout,
@@ -25,6 +24,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QPushButton,
+    QSizePolicy,
     QSplitter,
     QVBoxLayout,
     QWidget,
@@ -155,11 +155,40 @@ class SettingsDialog(QDialog):
         return output
 
 
+def clamp_window_rect(rect: QRect, available: QRect, minimum: QSize) -> QRect:
+    """Fit a window to one screen. Size stays at most the available area, at least `minimum`."""
+    width = max(minimum.width(), min(rect.width(), available.width()))
+    height = max(minimum.height(), min(rect.height(), available.height()))
+    width = min(width, available.width())
+    height = min(height, available.height())
+    x = min(max(rect.x(), available.left()), available.right() - width + 1)
+    y = min(max(rect.y(), available.top()), available.bottom() - height + 1)
+    return QRect(x, y, width, height)
+
+
+def screen_available_for(rect: QRect) -> QRect:
+    best: QRect | None = None
+    best_area = -1
+    for screen in QApplication.screens():
+        area_rect = screen.availableGeometry().intersected(rect)
+        area = area_rect.width() * area_rect.height()
+        if area > best_area:
+            best = screen.availableGeometry()
+            best_area = area
+    if best is None or best_area <= 0:
+        screen = QApplication.primaryScreen()
+        if screen is not None:
+            return screen.availableGeometry()
+        return QRect(0, 0, 1280, 800)
+    return best
+
+
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle(f"CardWatch {__version__}")
-        self.resize(1180, 760)
+        self.setMinimumSize(800, 600)
+        self._layout_ready = False
         self.config = load_config()
         self.index = self._load_index()
         self.session = WatchSession()
@@ -194,7 +223,8 @@ class MainWindow(QMainWindow):
 
         self.preview = QLabel("Choose a region, then start watching.")
         self.preview.setAlignment(Qt.AlignCenter)
-        self.preview.setMinimumSize(640, 360)
+        self.preview.setMinimumSize(240, 100)
+        self.preview.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.preview.setStyleSheet("background:#101218;color:#c5c8d0;")
         self.panel = PricePanel()
         self.panel.bind_index(self.index)
@@ -221,7 +251,6 @@ class MainWindow(QMainWindow):
         self.settings_button = QPushButton("Settings")
         self.settings_button.clicked.connect(self._settings)
 
-        bar = QHBoxLayout()
         for button in (
             self.region_button,
             self.window_button,
@@ -232,24 +261,48 @@ class MainWindow(QMainWindow):
             self.recent_button,
             self.settings_button,
         ):
-            bar.addWidget(button)
-        self.quick = QCheckBox("F8 freezes and scans. F9 starts or stops. F10 unlocks a manual pick. Global on Windows.")
-        self.quick.setEnabled(False)
+            button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        bar = QVBoxLayout()
+        bar.setSpacing(4)
+        top_row = QHBoxLayout()
+        bottom_row = QHBoxLayout()
+        for button in (self.region_button, self.window_button, self.watch_button, self.freeze_button):
+            top_row.addWidget(button)
+        for button in (self.resume_button, self.catalog_button, self.recent_button, self.settings_button):
+            bottom_row.addWidget(button)
+        bar.addLayout(top_row)
+        bar.addLayout(bottom_row)
+        self.quick = QLabel("F8 freeze/scan · F9 watch · F10 unlock. Global on Windows.")
+        self.quick.setWordWrap(True)
 
         left = QWidget()
         left_layout = QVBoxLayout(left)
+        left_layout.setContentsMargins(8, 8, 8, 8)
+        left_layout.setSpacing(6)
         left_layout.addLayout(bar)
         left_layout.addWidget(self.catalog_label)
         left_layout.addWidget(self.quick)
-        left_layout.addWidget(self.preview, 1)
+        left_layout.addWidget(self.preview, 3)
+        left_layout.addWidget(self.panel.candidate_panel, 2)
 
         splitter = QSplitter()
+        splitter.setObjectName("mainSplitter")
+        splitter.setChildrenCollapsible(False)
         splitter.addWidget(left)
         splitter.addWidget(self.panel)
         splitter.setStretchFactor(0, 3)
         splitter.setStretchFactor(1, 2)
+        splitter.splitterMoved.connect(lambda *_args: self._remember_layout())
+        left.setMinimumWidth(360)
+        self.panel.setMinimumWidth(320)
+        self.splitter = splitter
         self.setCentralWidget(splitter)
-        self.setStyleSheet("QMainWindow{background:#12141a;color:#e7e9ef;} QLabel{color:#e7e9ef;}")
+        self.setStyleSheet(
+            "QMainWindow{background:#12141a;color:#e7e9ef;}"
+            "QLabel{color:#e7e9ef;}"
+            "QPushButton{padding:4px 8px;}"
+            "QSplitter::handle{background:#2a2e3a;}"
+        )
 
         QShortcut(QKeySequence("F8"), self, self._force)
         QShortcut(QKeySequence("F9"), self, self._toggle)
@@ -267,6 +320,8 @@ class MainWindow(QMainWindow):
         region = self.config.get("region")
         if isinstance(region, dict) and region.get("width"):
             self._apply_region(int(region["left"]), int(region["top"]), int(region["width"]), int(region["height"]))
+        self._restore_layout()
+        self._layout_ready = True
 
     def _load_index(self) -> CardIndex:
         path = catalog_path()
@@ -677,7 +732,54 @@ class MainWindow(QMainWindow):
 
         threading.Thread(target=work, daemon=True).start()
 
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._remember_layout()
+
+    def moveEvent(self, event) -> None:
+        super().moveEvent(event)
+        self._remember_layout()
+
+    def _restore_layout(self) -> None:
+        saved = self.config.get("window")
+        if isinstance(saved, dict) and saved.get("width") and saved.get("height"):
+            rect = QRect(
+                int(saved.get("x", 0)),
+                int(saved.get("y", 0)),
+                int(saved["width"]),
+                int(saved["height"]),
+            )
+        else:
+            rect = QRect(0, 0, 1280, 800)
+        available = screen_available_for(rect)
+        if not (isinstance(saved, dict) and saved.get("width")):
+            rect.moveCenter(available.center())
+        self.setGeometry(clamp_window_rect(rect, available, self.minimumSize()))
+        sizes = self.config.get("splitter")
+        if (
+            isinstance(sizes, list)
+            and len(sizes) == 2
+            and all(isinstance(item, (int, float)) and int(item) >= 200 for item in sizes)
+        ):
+            self.splitter.setSizes([int(item) for item in sizes])
+        else:
+            width = max(self.width(), 1280)
+            right = min(440, max(320, width // 3))
+            self.splitter.setSizes([max(360, width - right), right])
+
+    def _remember_layout(self) -> None:
+        if not self._layout_ready:
+            return
+        geo = self.geometry()
+        save_config(
+            {
+                "window": {"x": geo.x(), "y": geo.y(), "width": geo.width(), "height": geo.height()},
+                "splitter": [int(item) for item in self.splitter.sizes()],
+            }
+        )
+
     def closeEvent(self, event) -> None:
+        self._remember_layout()
         self.stop_event.set()
         self.running = False
         if self.watch_thread is not None:

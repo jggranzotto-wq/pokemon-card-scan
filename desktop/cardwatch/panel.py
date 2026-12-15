@@ -5,17 +5,19 @@ from __future__ import annotations
 import threading
 
 from PySide6.QtCore import Qt, QSize, Signal
-from PySide6.QtGui import QColor, QIcon, QImage, QPixmap
+from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QFormLayout,
-    QHBoxLayout,
+    QFrame,
     QLabel,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
     QPushButton,
+    QScrollArea,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -23,7 +25,15 @@ from PySide6.QtWidgets import (
 from .cards import CardIndex, CatalogCard
 from .http_util import get_bytes
 from .identify import Candidate, FrameMatch
-from .pricing import GRADES, VARIANTS, PriceView, Quote, build_price_view, default_variant
+from .pricing import (
+    COLLECTR_NOT_CONNECTED,
+    GRADES,
+    VARIANTS,
+    PriceView,
+    Quote,
+    build_price_view,
+    default_variant,
+)
 from .thumbs import recall, remember
 
 
@@ -31,6 +41,73 @@ def _placeholder_icon() -> QIcon:
     pixmap = QPixmap(46, 64)
     pixmap.fill(QColor("#2a2e3a"))
     return QIcon(pixmap)
+
+
+class CardImage(QWidget):
+    """The card art, scaled to this box with its aspect ratio kept.
+
+    The name and set are separate labels. This widget never paints them on the art.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setObjectName("cardImage")
+        self._source = QPixmap()
+        self._message = "No image yet"
+        self._fitting = False
+        self._max_height = 420
+        self.setMinimumSize(140, 160)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+    def set_message(self, text: str) -> None:
+        self._message = text
+        self._source = QPixmap()
+        self._fit_height()
+        self.update()
+
+    def set_source(self, pixmap: QPixmap | None) -> None:
+        self._source = pixmap if pixmap is not None and not pixmap.isNull() else QPixmap()
+        if self._source.isNull():
+            self._message = "No image"
+        self._fit_height()
+        self.update()
+
+    def set_max_art_height(self, height: int) -> None:
+        self._max_height = max(160, min(420, int(height)))
+        self._fit_height()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._fit_height()
+
+    def _fit_height(self) -> None:
+        if self._fitting:
+            return
+        width = max(140, self.width())
+        if self._source.isNull():
+            target = min(180, self._max_height)
+        else:
+            ratio = self._source.height() / max(1, self._source.width())
+            target = int(max(160, min(self._max_height, width * ratio)))
+        if abs(self.height() - target) <= 1:
+            return
+        self._fitting = True
+        self.setFixedHeight(target)
+        self._fitting = False
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        painter.fillRect(self.rect(), QColor("#1b1e27"))
+        if self._source.isNull():
+            painter.setPen(QColor("#9aa0ad"))
+            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self._message)
+            return
+        box = self.rect().adjusted(8, 8, -8, -8)
+        scaled = self._source.scaled(box.size(), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+        x = box.x() + max(0, (box.width() - scaled.width()) // 2)
+        y = box.y() + max(0, (box.height() - scaled.height()) // 2)
+        painter.drawPixmap(x, y, scaled)
 
 
 def confidence_word(confidence: float, status: str) -> str:
@@ -75,15 +152,14 @@ class PricePanel(QWidget):
         self.banner = QLabel("Point a region at a card.")
         self.banner.setWordWrap(True)
         self.banner.setObjectName("banner")
-        self.image = QLabel("No image yet")
-        self.image.setAlignment(Qt.AlignCenter)
-        self.image.setMinimumHeight(220)
-        self.image.setObjectName("cardImage")
+        self.banner.setMaximumHeight(48)
+        self.image = CardImage()
         self.name = QLabel("Waiting for a card")
         self.name.setWordWrap(True)
         self.name.setObjectName("cardName")
         self.meta = QLabel("")
         self.meta.setWordWrap(True)
+        self.meta.setObjectName("cardMeta")
 
         self.printing = QComboBox()
         self.variant = QComboBox()
@@ -100,34 +176,39 @@ class PricePanel(QWidget):
         self.headline_amount.setObjectName("price")
         self.headline_detail = QLabel("")
         self.headline_detail.setWordWrap(True)
+        self.headline_detail.setObjectName("priceDetail")
         self.cad = QLabel("")
         self.cad.setWordWrap(True)
         self.raw_title = QLabel("")
         self.raw_title.setWordWrap(True)
         self.raw_amount = QLabel("")
-        self.collectr_title = QLabel("Collectr")
-        self.collectr_amount = QLabel("Not connected")
+        self.collectr_amount = QLabel("Collectr · Not connected")
         self.collectr_amount.setObjectName("collectr")
-        self.collectr_detail = QLabel("")
-        self.collectr_detail.setWordWrap(True)
+        self.collectr_amount.setToolTip(COLLECTR_NOT_CONNECTED)
 
         self.cad_toggle = QCheckBox("Show CAD estimate")
         self.cad_toggle.setChecked(True)
         self.cad_toggle.toggled.connect(self._toggle_cad)
 
         self.search = QLineEdit()
-        self.search.setPlaceholderText("Type a name or number, then click a result to lock it")
+        self.search.setPlaceholderText("Search name or number, Enter to lock")
         self.search.textChanged.connect(self._search)
         self.search.returnPressed.connect(self._lock_first_result)
         self.alts = QListWidget()
+        self.alts.setObjectName("candidates")
         self.alts.setIconSize(QSize(46, 64))
         self.alts.setSpacing(4)
+        self.alts.setMinimumHeight(72 * 4 + 16)
+        self.alts.setUniformItemSizes(True)
+        self.alts.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.alts.itemClicked.connect(self._alt_clicked)
         self.alts.itemDoubleClicked.connect(self._alt_clicked)
         self.unlock_button = QPushButton("Unlock (F10)")
+        self.unlock_button.setObjectName("unlockButton")
         self.unlock_button.setEnabled(False)
         self.unlock_button.clicked.connect(self.unlock_clicked.emit)
         self.add_button = QPushButton("Add to collection")
+        self.add_button.setObjectName("addButton")
         self.add_button.clicked.connect(self.add_clicked.emit)
 
         form = QFormLayout()
@@ -135,27 +216,64 @@ class PricePanel(QWidget):
         form.addRow("Variant", self.variant)
         form.addRow("Grade", self.grade)
 
+        details = QWidget()
+        details.setObjectName("details")
+        details_layout = QVBoxLayout(details)
+        details_layout.setContentsMargins(0, 0, 0, 0)
+        details_layout.setSpacing(6)
+        for widget in (
+            self.banner,
+            self.image,
+            self.name,
+            self.meta,
+        ):
+            details_layout.addWidget(widget)
+        details_layout.addLayout(form)
+        for widget in (
+            self.headline_title,
+            self.headline_amount,
+            self.headline_detail,
+            self.cad,
+            self.raw_title,
+            self.raw_amount,
+            self.collectr_amount,
+            self.cad_toggle,
+        ):
+            details_layout.addWidget(widget)
+        details_layout.addStretch(1)
+
+        self.scroll = QScrollArea()
+        self.scroll.setObjectName("detailsScroll")
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll.setWidget(details)
+
         layout = QVBoxLayout(self)
-        layout.addWidget(self.banner)
-        layout.addWidget(self.image)
-        layout.addWidget(self.name)
-        layout.addWidget(self.meta)
-        layout.addLayout(form)
-        layout.addWidget(self.headline_title)
-        layout.addWidget(self.headline_amount)
-        layout.addWidget(self.headline_detail)
-        layout.addWidget(self.cad)
-        layout.addWidget(self.raw_title)
-        layout.addWidget(self.raw_amount)
-        layout.addWidget(self.collectr_title)
-        layout.addWidget(self.collectr_amount)
-        layout.addWidget(self.collectr_detail)
-        layout.addWidget(self.cad_toggle)
-        layout.addWidget(self.search)
-        layout.addWidget(self.alts, 1)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(6)
+        layout.addWidget(self.scroll, 1)
         layout.addWidget(self.unlock_button)
         layout.addWidget(self.add_button)
+
+        self.candidate_panel = QWidget()
+        self.candidate_panel.setObjectName("candidatePanel")
+        candidates = QVBoxLayout(self.candidate_panel)
+        candidates.setContentsMargins(0, 0, 0, 0)
+        candidates.setSpacing(4)
+        heading = QLabel("Candidates")
+        heading.setObjectName("candidateHeading")
+        candidates.addWidget(heading)
+        candidates.addWidget(self.search)
+        candidates.addWidget(self.alts, 1)
+        self.candidate_panel.setMinimumHeight(72 * 4 + 16 + 52)
         self._apply_style()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        # Keep the art short enough that the name and price are not pushed under the pinned buttons.
+        room = self.scroll.viewport().height() - 300
+        self.image.set_max_art_height(room)
 
     def bind_index(self, index: CardIndex | None) -> None:
         self._index = index
@@ -171,12 +289,9 @@ class PricePanel(QWidget):
 
     def set_image(self, pixmap: QPixmap | None) -> None:
         if pixmap is None or pixmap.isNull():
-            self.image.setText("No image")
-            self.image.setPixmap(QPixmap())
+            self.image.set_message("No image")
             return
-        scaled = pixmap.scaled(260, 360, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-        self.image.setPixmap(scaled)
-        self.image.setText("")
+        self.image.set_source(pixmap)
 
     def show_card(self, card: CatalogCard, printings: list[CatalogCard], match: FrameMatch | None) -> None:
         self.card = card
@@ -197,8 +312,7 @@ class PricePanel(QWidget):
             self._confidence = match.confidence
             self._status = match.status
             self._fill_alts(match.alternatives)
-        self.image.setText("Loading image…")
-        self.image.setPixmap(QPixmap())
+        self.image.set_message("Loading image…")
         self._request_thumb(card)
         self._render()
         self.needs_collectr.emit(card, self.grade.currentText())
@@ -218,10 +332,19 @@ class PricePanel(QWidget):
             return
         if match.status == "no_card" and self.card is not None:
             if match.detection is not None:
-                self.banner.setText("A card is in frame but not identified. The price above is the previous card, not this one.")
+                self._set_banner(
+                    "Not identified. Price is the previous card.",
+                    "A card is in frame but not identified. The price above is the previous card, not this one.",
+                    "#24262e",
+                    "#d5d8e0",
+                )
             else:
-                self.banner.setText("Nothing readable in frame. The last card stays up so the price does not flicker off.")
-            self.banner.setStyleSheet("background:#24262e;color:#d5d8e0;padding:8px;border-radius:6px;")
+                self._set_banner(
+                    "Nothing readable. Last card stays.",
+                    "Nothing readable in frame. The last card stays up so the price does not flicker off.",
+                    "#24262e",
+                    "#d5d8e0",
+                )
             return
         if not self._searching:
             self._fill_alts(match.alternatives)
@@ -362,24 +485,42 @@ class PricePanel(QWidget):
             cad_label=self._cad_label,
         )
 
+    def _set_banner(self, text: str, tip: str, background: str, color: str) -> None:
+        self.banner.setText(text)
+        self.banner.setToolTip(tip)
+        self.banner.setStyleSheet(
+            f"background:{background};color:{color};padding:4px 8px;border-radius:6px;font-size:12px;"
+        )
+
     def _render_banner(self) -> None:
         if self.card is None:
-            self.banner.setText("Point a region at a card. Nothing is priced until a card is in frame.")
+            self._set_banner(
+                "Point a region at a card.",
+                "Nothing is priced until a card is in frame.",
+                "#24262e",
+                "#d5d8e0",
+            )
             return
         if self.manual_locked:
-            self.banner.setText("📌  Locked (manual). Auto-detect will not replace this card. Unlock with F10.")
-            self.banner.setStyleSheet("background:#1c2740;color:#d6e4ff;padding:8px;border-radius:6px;")
+            self._set_banner(
+                "📌  Locked (manual). Unlock with F10.",
+                "Auto-detect will not replace this card. Unlock with the button or F10.",
+                "#1c2740",
+                "#d6e4ff",
+            )
             return
         word = confidence_word(self._confidence, self._status)
         if self._status == "matched":
-            self.banner.setText(f"Match · {word}")
-            self.banner.setStyleSheet("background:#143024;color:#b8ffcf;padding:8px;border-radius:6px;")
+            self._set_banner(f"Match · {word}", word, "#143024", "#b8ffcf")
         elif self._status == "uncertain":
-            self.banner.setText(f"Check this card · {word}. Close printings are listed below.")
-            self.banner.setStyleSheet("background:#3a2a12;color:#ffd59a;padding:8px;border-radius:6px;")
+            self._set_banner(
+                f"Check this card · {word}",
+                "Close printings are in the candidate list.",
+                "#3a2a12",
+                "#ffd59a",
+            )
         else:
-            self.banner.setText(word)
-            self.banner.setStyleSheet("background:#24262e;color:#d5d8e0;padding:8px;border-radius:6px;")
+            self._set_banner(word, word, "#24262e", "#d5d8e0")
 
     def _render(self) -> None:
         self._render_banner()
@@ -399,12 +540,20 @@ class PricePanel(QWidget):
         self.headline_title.setText(view.headline_title)
         self.headline_amount.setText(view.headline_amount)
         self.headline_detail.setText(view.headline_detail)
-        self.cad.setText(view.cad_line if self._show_cad else "")
+        self.headline_detail.setVisible(bool(view.headline_detail))
+        cad_line = view.cad_line if self._show_cad else ""
+        self.cad.setText(cad_line)
+        self.cad.setVisible(bool(cad_line))
         self.raw_title.setText(view.raw_title)
+        self.raw_title.setVisible(bool(view.raw_title))
         self.raw_amount.setText(view.raw_amount)
-        self.collectr_title.setText("Collectr")
-        self.collectr_amount.setText(view.collectr_amount)
-        self.collectr_detail.setText(view.collectr_detail)
+        self.raw_amount.setVisible(bool(view.raw_amount))
+        if view.collectr_amount == "Not connected":
+            self.collectr_amount.setText("Collectr · Not connected")
+            self.collectr_amount.setToolTip(COLLECTR_NOT_CONNECTED)
+        else:
+            self.collectr_amount.setText(f"Collectr · {view.collectr_amount}")
+            self.collectr_amount.setToolTip(view.collectr_detail or "")
         if view.headline_amount.startswith("$"):
             self.headline_amount.setStyleSheet("color:#8dffb0;font-size:28px;font-weight:700;")
         else:
@@ -415,10 +564,19 @@ class PricePanel(QWidget):
             """
             QWidget { background: #12141a; color: #e7e9ef; }
             QLabel { color: #e7e9ef; background: transparent; }
-            QLabel#cardName { font-size: 20px; font-weight: 700; }
-            QLabel#price { font-size: 28px; font-weight: 700; }
-            QLabel#cardImage { background: #1b1e27; border-radius: 8px; color: #9aa0ad; }
+            QLabel#cardName { font-size: 18px; font-weight: 700; }
+            QLabel#cardMeta, QLabel#priceDetail, QLabel#collectr { font-size: 12px; color: #b7bcc8; }
+            QLabel#price { font-size: 26px; font-weight: 700; }
+            QLabel#cardImage { background: #1b1e27; border-radius: 8px; }
             QComboBox, QLineEdit, QListWidget { background: #1b1e27; color: #e7e9ef; padding: 4px; }
             QPushButton { background: #2c6bed; color: white; padding: 8px; border-radius: 6px; }
+            QScrollArea { border: none; background: #12141a; }
+            """
+        )
+        self.candidate_panel.setStyleSheet(
+            """
+            QWidget#candidatePanel { background: #12141a; color: #e7e9ef; }
+            QLabel { color: #e7e9ef; background: transparent; font-weight: 700; }
+            QLineEdit, QListWidget { background: #1b1e27; color: #e7e9ef; padding: 4px; }
             """
         )
