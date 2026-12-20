@@ -16,7 +16,9 @@ def import_all() -> None:
     import cardwatch.catalog  # noqa: F401
     import cardwatch.collection_client  # noqa: F401
     import cardwatch.config  # noqa: F401
+    import cardwatch.coords  # noqa: F401
     import cardwatch.detect  # noqa: F401
+    import cardwatch.dpi  # noqa: F401
     import cardwatch.features  # noqa: F401
     import cardwatch.hotkeys  # noqa: F401
     import cardwatch.http_util  # noqa: F401
@@ -54,6 +56,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--sync", action="store_true", help="Download catalog fingerprints and exit.")
     parser.add_argument("--sets", default="", help="Comma-separated pokemontcg.io set ids for --sync.")
     args = parser.parse_args(argv)
+    from .dpi import enable_dpi_awareness
+
+    enable_dpi_awareness()
     if args.selftest or args.version:
         import os
         import tempfile
@@ -62,11 +67,13 @@ def main(argv: list[str] | None = None) -> int:
             os.environ["CARDWATCH_DATA_DIR"] = tempfile.mkdtemp(prefix="cardwatch-selftest-")
         import_all()
         if args.selftest:
+            from .coords import exercise_coords
             from .manual_lock import exercise_manual_lock
             from .thumbs import exercise_thumb_cache
 
             exercise_thumb_cache()
             exercise_manual_lock()
+            exercise_coords()
         _emit(f"CardWatch {__version__}")
         return 0
     if args.self_check:

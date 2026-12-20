@@ -13,6 +13,7 @@ from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QKeySequence, QPainter, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QDialog,
     QDialogButtonBox,
     QFormLayout,
@@ -36,6 +37,7 @@ from .cards import CardIndex, CatalogCard, load_index
 from .catalog import refresh_card_price, sync_catalog
 from .collection_client import add_to_collection
 from .config import catalog_path, data_dir, env_is_set, load_config, runtime_env, save_config, setting
+from .coords import current_monitors, describe_monitors, logical_rect_to_physical, region_on_a_monitor
 from .detect import draw_detection
 from .features import decode_image
 from .hotkeys import HotkeyBridge, start_windows_hotkeys
@@ -62,10 +64,14 @@ class RegionSelector(QWidget):
         super().__init__()
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
-        geo = QRect()
-        for screen in QApplication.screens():
-            geo = geo.united(screen.geometry())
+        # virtualGeometry includes monitors left of the primary, whose x is negative.
+        screen = QApplication.primaryScreen()
+        geo = screen.virtualGeometry() if screen is not None else QRect()
+        if geo.isNull():
+            for item in QApplication.screens():
+                geo = geo.united(item.geometry())
         self.setGeometry(geo)
+        log.info("region overlay logical %s,%s %sx%s", geo.x(), geo.y(), geo.width(), geo.height())
         self._origin: QPoint | None = None
         self._current: QPoint | None = None
         self.setCursor(Qt.CrossCursor)
@@ -90,7 +96,16 @@ class RegionSelector(QWidget):
             self.close()
             return
         top_left = self.mapToGlobal(rect.topLeft())
-        self.chosen.emit(top_left.x(), top_left.y(), rect.width(), rect.height())
+        logical = (top_left.x(), top_left.y(), rect.width(), rect.height())
+        monitors = current_monitors()
+        physical = logical_rect_to_physical(*logical, monitors)
+        log.info(
+            "region selected logical=%s,%s %sx%s physical=%s,%s %sx%s monitors: %s",
+            *logical,
+            *physical,
+            describe_monitors(monitors),
+        )
+        self.chosen.emit(*physical)
         self.close()
 
     def keyPressEvent(self, event) -> None:
@@ -140,6 +155,9 @@ class SettingsDialog(QDialog):
             edit.setPlaceholderText("Using environment variable" if env_is_set(key) else notes[key])
             self.fields[key] = edit
             form.addRow(label, edit)
+        self.save_capture = QCheckBox("Save last capture to last_capture.png")
+        self.save_capture.setChecked(bool(config.get("save_last_capture", True)))
+        form.addRow(self.save_capture)
         form.addRow(QLabel("Keys stay in your user config or environment. They are not written into the app."))
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept)
@@ -152,6 +170,7 @@ class SettingsDialog(QDialog):
             if env_is_set(key) and not edit.text().strip():
                 continue
             output[key] = edit.text().strip()
+        output["save_last_capture"] = self.save_capture.isChecked()
         return output
 
 
@@ -317,9 +336,21 @@ class MainWindow(QMainWindow):
         self.timer.timeout.connect(self._poll)
         self.timer.start(100)
         self._refresh_fx()
+        monitors = current_monitors()
+        log.info("monitors at startup: %s", describe_monitors(monitors))
         region = self.config.get("region")
         if isinstance(region, dict) and region.get("width"):
-            self._apply_region(int(region["left"]), int(region["top"]), int(region["width"]), int(region["height"]))
+            left, top = int(region["left"]), int(region["top"])
+            width, height = int(region["width"]), int(region["height"])
+            log.info("saved region physical=%s,%s %sx%s", left, top, width, height)
+            if region_on_a_monitor(left, top, width, height, monitors):
+                self._apply_region(left, top, width, height, source="saved")
+            else:
+                log.warning("saved region is not inside a current monitor; asking to reselect")
+                self._region = None
+                self.config["region"] = None
+                save_config({"region": None})
+                QTimer.singleShot(0, self._ask_reselect)
         self._restore_layout()
         self._layout_ready = True
 
@@ -344,11 +375,50 @@ class MainWindow(QMainWindow):
     def _env(self) -> dict[str, str]:
         return runtime_env(self.config)
 
-    def _apply_region(self, left: int, top: int, width: int, height: int) -> None:
+    def _ask_reselect(self) -> None:
+        QMessageBox.information(
+            self,
+            "Region",
+            "The saved capture region is not on a current monitor. Select the region again.",
+        )
+
+    def _apply_region(self, left: int, top: int, width: int, height: int, source: str = "selected") -> None:
         self._region = (int(left), int(top), int(width), int(height))
         self.config["region"] = {"left": left, "top": top, "width": width, "height": height}
         save_config({"region": self.config["region"]})
         self.catalog_label.setText(f"{self._catalog_text()} · region {width}×{height}")
+        log.info("region applied source=%s physical=%s,%s %sx%s", source, left, top, width, height)
+        self._grab_once(force_log=True)
+
+    def _grab_once(self, force_log: bool) -> None:
+        if self._region is None:
+            return
+        try:
+            capture = RegionCapture(*self._region)
+            try:
+                frame = capture.read()
+            finally:
+                capture.close()
+        except Exception:
+            log.exception("region preview grab")
+            return
+        self._remember_capture(frame, force_log=force_log)
+
+    def _remember_capture(self, frame, force_log: bool) -> None:
+        height, width = frame.shape[:2]
+        if force_log:
+            log.info("captured frame %sx%s from region %s", width, height, self._region)
+        if not self.config.get("save_last_capture", True):
+            return
+        now = time.time()
+        if not force_log and now - getattr(self, "_last_capture_at", 0.0) < 1.0:
+            return
+        self._last_capture_at = now
+        path = data_dir() / "last_capture.png"
+        try:
+            cv2.imwrite(str(path), frame)
+        except Exception:
+            log.exception("could not write last_capture.png")
 
     def _select_region(self) -> None:
         self._selector = RegionSelector()
@@ -379,7 +449,8 @@ class MainWindow(QMainWindow):
         layout.addWidget(buttons)
         if dialog.exec() == QDialog.Accepted and listing.currentItem() is not None:
             left, top, width, height = listing.currentItem().data(Qt.UserRole)
-            self._apply_region(left, top, width, height)
+            log.info("window selected physical=%s,%s %sx%s", left, top, width, height)
+            self._apply_region(left, top, width, height, source="window")
 
     def _toggle(self) -> None:
         if self.running:
@@ -453,6 +524,7 @@ class MainWindow(QMainWindow):
             started = time.perf_counter()
             try:
                 frame = self.capture.read()
+                self._remember_capture(frame, force_log=force)
                 with self.index_lock:
                     index = self.index
                     # OCR on a forced scan and about once a second. Visual matching runs every frame.

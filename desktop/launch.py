@@ -39,6 +39,9 @@ def main() -> int:
     if sys.stderr is None:
         sys.stderr = _NullWriter()  # type: ignore[assignment]
     try:
+        from cardwatch.dpi import enable_dpi_awareness
+
+        enable_dpi_awareness()
         from cardwatch.cli import main as cli_main
 
         return int(cli_main())

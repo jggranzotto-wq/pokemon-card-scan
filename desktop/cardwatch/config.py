@@ -30,6 +30,7 @@ DEFAULTS = {
     "region": None,
     "window": None,
     "splitter": None,
+    "save_last_capture": True,
 }
 
 

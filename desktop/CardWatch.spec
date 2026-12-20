@@ -43,6 +43,8 @@ a = Analysis(
         "cardwatch.catalog",
         "cardwatch.collection_client",
         "cardwatch.config",
+        "cardwatch.coords",
+        "cardwatch.dpi",
         "cardwatch.detect",
         "cardwatch.features",
         "cardwatch.hotkeys",
@@ -84,4 +86,5 @@ exe = EXE(
     upx=False,
     console=False,
     disable_windowed_traceback=False,
+    manifest="CardWatch.manifest",
 )

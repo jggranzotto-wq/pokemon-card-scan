@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import sys
 
+from .dpi import enable_dpi_awareness
 from .cli import main
 
 if __name__ == "__main__":
+    enable_dpi_awareness()
     sys.exit(main())
