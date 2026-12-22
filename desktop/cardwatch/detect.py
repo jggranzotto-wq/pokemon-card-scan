@@ -227,11 +227,20 @@ def detect_candidates(frame: np.ndarray, limit: int = 4) -> list[Detection]:
         return (1 if is_border else 0, _quad_area(item.polygon))
 
     detections.sort(key=_rank, reverse=True)
-    if detections and _quad_area(detections[0].polygon) >= 0.30 * frame.shape[0] * frame.shape[1]:
+    frame_area = float(frame.shape[0] * frame.shape[1])
+    if detections and _quad_area(detections[0].polygon) >= 0.55 * frame_area:
+        # A region full of sleeved cards can look like one big card. Keep the
+        # smaller card-sized quads too, and try those before the collage.
+        singles = [item for item in detections if 0.04 * frame_area <= _quad_area(item.polygon) <= 0.45 * frame_area]
+        if singles:
+            singles.sort(key=lambda item: _quad_area(item.polygon), reverse=True)
+            single_ids = {id(item) for item in singles}
+            detections = [item for item in detections if id(item) not in single_ids] + singles
+    elif detections and _quad_area(detections[0].polygon) >= 0.30 * frame_area:
         detections = [
             item
             for item in detections
-            if _quad_area(item.polygon) >= 0.30 * frame.shape[0] * frame.shape[1]
+            if _quad_area(item.polygon) >= 0.30 * frame_area
         ]
     return detections[: max(limit, 1)]
 

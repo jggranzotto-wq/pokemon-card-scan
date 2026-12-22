@@ -183,7 +183,7 @@ def catalog_name_in_text(text: str, names: list[str]) -> str | None:
     return best
 
 
-def read_holo_name(bgr: np.ndarray) -> str:
+def read_holo_name(bgr: np.ndarray, fast: bool = False) -> str:
     """Read a shiny name banner with several binarizations and a 3x upscale."""
     command = tesseract_command()
     if not command or bgr is None or bgr.size == 0:
@@ -191,17 +191,22 @@ def read_holo_name(bgr: np.ndarray) -> str:
     import pytesseract
 
     pytesseract.pytesseract.tesseract_cmd = command
-    up = cv2.resize(bgr, None, fx=3.0, fy=3.0, interpolation=cv2.INTER_CUBIC)
+    up = cv2.resize(bgr, None, fx=4.0, fy=4.0, interpolation=cv2.INTER_CUBIC)
     gray = cv2.cvtColor(up, cv2.COLOR_BGR2GRAY) if up.ndim == 3 else up
+    gray = cv2.addWeighted(gray, 1.7, cv2.GaussianBlur(gray, (0, 0), 1.1), -0.7, 0)
     clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(gray)
     adaptive = cv2.adaptiveThreshold(clahe, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 31, 7)
-    variants = [gray, clahe, adaptive, cv2.bitwise_not(adaptive)]
+    variants = [gray, clahe, adaptive, cv2.bitwise_not(adaptive), cv2.bitwise_not(clahe)]
     if up.ndim == 3:
         variants.extend(cv2.split(up))
+    if fast:
+        variants = [gray, clahe, up[:, :, 0] if up.ndim == 3 else gray]
     texts = []
     for image in variants:
         try:
-            texts.append(pytesseract.image_to_string(image, config="--psm 7"))
+            texts.append(pytesseract.image_to_string(image, config="--psm 6" if fast else "--psm 7"))
+            if not fast:
+                texts.append(pytesseract.image_to_string(image, config="--psm 6"))
         except Exception:
             continue
     return "\n".join(texts)
@@ -279,13 +284,16 @@ def read_number_strip(bgr: np.ndarray) -> OcrRead:
         if strip.size == 0:
             continue
         gray = cv2.cvtColor(strip, cv2.COLOR_BGR2GRAY) if strip.ndim == 3 else strip
-        large = cv2.resize(gray, None, fx=3.0, fy=3.0, interpolation=cv2.INTER_CUBIC)
+        large = cv2.resize(gray, None, fx=4.0, fy=4.0, interpolation=cv2.INTER_CUBIC)
         blur = cv2.GaussianBlur(large, (0, 0), 1.0)
         sharp = cv2.addWeighted(large, 1.6, blur, -0.6, 0)
         binary = cv2.threshold(sharp, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1]
+        adapt = cv2.adaptiveThreshold(sharp, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 31, 7)
         try:
             texts.append(pytesseract.image_to_string(sharp, config=config))
             texts.append(pytesseract.image_to_string(binary, config=config))
+            texts.append(pytesseract.image_to_string(adapt, config=config))
+            texts.append(pytesseract.image_to_string(cv2.bitwise_not(binary), config=config))
         except Exception:
             continue
     return _pack_ocr("", "\n".join(texts))

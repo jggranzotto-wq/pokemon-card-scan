@@ -191,7 +191,14 @@ def rank_by_name(index: CardIndex, features, name: str, ocr: OcrRead, detection:
     # printings. Other printings stay in the list as one-click alternatives.
     # A name read prices the card. Call it Matched only when the picture is
     # also close, so a dropped "ex" does not lock the wrong printing.
-    if names_agree(name, best.card.name) and not _longer_name_exists(name, index.all_names()):
+    number_hit = bool(ocr.number) and numbers_match(best.card.number, ocr.number)
+    if number_hit and names_agree(name, best.card.name):
+        status = "matched"
+        confidence = max(confidence, 0.86)
+    elif names_agree(name, best.card.name) and not _longer_name_exists(name, index.all_names()) and len(pool) == 1:
+        status = "matched"
+        confidence = max(confidence, 0.72)
+    elif names_agree(name, best.card.name) and not _longer_name_exists(name, index.all_names()) and margin >= 0.04 and best.distance <= 0.28:
         status = "matched"
         confidence = max(confidence, 0.72)
     else:
@@ -283,18 +290,34 @@ def identify_frame(frame, index: CardIndex, *, ocr: bool = False) -> FrameMatch:
             if named:
                 scene_read = band_read
             elif detections:
-                card_top = detections[0].warp[: max(1, int(detections[0].warp.shape[0] * 0.18))]
-                card_read = read_scene(card_top)
-                named = catalog_name_in_text(f"{card_read.name_guess}\n{card_read.text}", names) or ""
-                ocr_crop = "card-top"
-                if not named:
-                    holo = read_holo_name(card_top)
-                    named = catalog_name_in_text(holo, names) or ""
-                    ocr_crop = "card-top-holo"
+                for detection in detections:
+                    card_top = detection.warp[: max(1, int(detection.warp.shape[0] * 0.20))]
+                    # Price stickers often cover the right side of the name.
+                    name_band = card_top[:, : max(1, int(card_top.shape[1] * 0.72))]
+                    card_read = read_scene(name_band)
+                    named = catalog_name_in_text(f"{card_read.name_guess}\n{card_read.text}", names) or ""
+                    ocr_crop = "card-top"
+                    if not named:
+                        holo = read_holo_name(name_band)
+                        named = catalog_name_in_text(holo, names) or ""
+                        ocr_crop = "card-top-holo"
+                        if named:
+                            card_read = OcrRead(holo, "", "", named, True)
                     if named:
-                        card_read = OcrRead(holo, "", "", named, True)
-                if named:
-                    scene_read = card_read
+                        scene_read = card_read
+                        break
+                if not named:
+                    holo = read_holo_name(frame, fast=True)
+                    named = catalog_name_in_text(holo, names) or ""
+                    ocr_crop = "region-holo"
+                    if named:
+                        scene_read = OcrRead(holo, scene_read.number, scene_read.total, named, True, scene_read.set_code)
+                if not scene_read.number and detections:
+                    strip = read_number_strip(detections[0].warp)
+                    if strip.number:
+                        scene_read.number = strip.number
+                        scene_read.total = strip.total
+                        scene_read.set_code = strip.set_code or scene_read.set_code
     slab = parse_slab(scene_read.text) if ocr else None
     if slab and slab.name and not named:
         named = catalog_name_in_text(slab.name, names) or ""
@@ -333,6 +356,8 @@ def identify_frame(frame, index: CardIndex, *, ocr: bool = False) -> FrameMatch:
         and sharpness(winner.detection.warp) >= 35
     ):
         strip = read_number_strip(winner.detection.warp)
+        if strip.number:
+            winner.ocr_number = strip.number
         if strip.number and winner.ocr_name:
             refined = rank_by_name(index, compute_features(winner.detection.warp), winner.ocr_name, strip, winner.detection)
             if refined.best is not None:
