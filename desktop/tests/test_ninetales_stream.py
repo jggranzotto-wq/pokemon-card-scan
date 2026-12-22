@@ -58,7 +58,7 @@ class NinetalesStreamTests(unittest.TestCase):
         self.assertEqual(match.best.card.id, "base1-12")
         self.assertEqual(match.status, "matched")
         session = WatchSession()
-        stable, _event = session.push(self.frame, self.index, ocr=True)
+        stable, _event = session.push(self.frame, self.index, ocr=True, force=True)
         self.assertEqual(stable.best.card.id, "base1-12")
         self.assertEqual(stable.status, "matched")
         print(

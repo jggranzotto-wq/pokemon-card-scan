@@ -375,6 +375,13 @@ def identify_frame(frame, index: CardIndex, *, ocr: bool = False) -> FrameMatch:
         if features is not None:
             winner = rank_by_name(index, features, named, scene_read, winner.detection)
             winner.ocr_crop = ocr_crop
+    if winner.detection is not None and winner.alternatives:
+        from .artwork import rerank_by_artwork
+
+        reranked = rerank_by_artwork(winner.detection.warp, list(winner.alternatives))
+        if reranked:
+            winner.alternatives = reranked
+            winner.best = reranked[0]
     return confirm_named_match(_rerank_embeddings(winner, index), index.all_names() if ocr else None)
 
 
@@ -496,6 +503,9 @@ class WatchSession:
         self.held: FrameMatch | None = None
         self.held_at = 0.0
         self.HOLD_SECONDS = 5.0
+        self.VOTE_SECONDS = 1.5
+        self.leader_since = 0.0
+        self.pending_id: str | None = None
 
     def reset(self) -> None:
         self.history.clear()
@@ -513,6 +523,8 @@ class WatchSession:
         self.distances.clear()
         self.held = None
         self.held_at = 0.0
+        self.leader_since = 0.0
+        self.pending_id = None
 
     def push(self, frame, index: CardIndex, *, ocr: bool = False, force: bool = False) -> tuple[FrameMatch, str]:
         match = identify_frame(frame, index, ocr=ocr or force)
@@ -599,10 +611,35 @@ class WatchSession:
         if force and match.best is not None and match.status == "matched":
             leader = match.best.card.id
             self.scores[leader] = max(self.scores.get(leader, 0.0), 1.0)
+        now = time.monotonic()
         if self.locked_id is None:
-            self.locked_id = leader
-            self.challenger = 0
-            event = "new_lock"
+            if force or (self.pending_id == leader and now - self.leader_since >= self.VOTE_SECONDS):
+                self.locked_id = leader
+                self.challenger = 0
+                event = "new_lock"
+            else:
+                if self.pending_id != leader:
+                    self.pending_id = leader
+                    self.leader_since = now
+                held_id = self.pending_id
+                if held_id and held_id in self.cards:
+                    match = FrameMatch(
+                        match.status,
+                        match.confidence,
+                        Candidate(self.cards[held_id], self.distances.get(held_id, 0.3)),
+                        match.alternatives,
+                        match.ocr_number,
+                        match.ocr_name,
+                        match.detection,
+                        match.margin,
+                        match.signals,
+                        match.note,
+                        match.ocr_crop,
+                    )
+                if match.status == "matched" and match.best is not None:
+                    self.held = match
+                    self.held_at = time.monotonic()
+                return match, "hold"
         elif leader != self.locked_id and self.scores[leader] >= self.scores.get(self.locked_id, 0.0) * self.LEAD:
             self.challenger += 1
             needed = 2 if self.number_votes else self.HOLD_FRAMES

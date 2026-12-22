@@ -288,24 +288,28 @@ def read_number_strip(bgr: np.ndarray) -> OcrRead:
         return OcrRead("", "", "", "", False)
     pytesseract.pytesseract.tesseract_cmd = command
     strips = [
+        crop_frac(bgr, (0.64, 0.915, 0.28, 0.07)),
+        crop_frac(bgr, (0.62, 0.90, 0.34, 0.09)),
+        crop_frac(bgr, (0.02, 0.90, 0.32, 0.09)),
         crop_frac(bgr, (0.02, 0.84, 0.62, 0.15)),
-        crop_frac(bgr, (0.38, 0.84, 0.60, 0.15)),
     ]
-    config = "--psm 7 -c tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/"
+    config = "--psm 7 -c tessedit_char_whitelist=0123456789/"
     texts = []
     for strip in strips:
         if strip.size == 0:
             continue
         gray = cv2.cvtColor(strip, cv2.COLOR_BGR2GRAY) if strip.ndim == 3 else strip
-        large = cv2.resize(gray, None, fx=4.0, fy=4.0, interpolation=cv2.INTER_CUBIC)
-        blur = cv2.GaussianBlur(large, (0, 0), 1.0)
-        sharp = cv2.addWeighted(large, 1.6, blur, -0.6, 0)
-        binary = cv2.threshold(sharp, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1]
-        adapt = cv2.adaptiveThreshold(sharp, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 31, 7)
+        large = cv2.resize(gray, None, fx=6.0, fy=6.0, interpolation=cv2.INTER_CUBIC)
+        for threshold in (70, 85, 100, 120):
+            dark = np.where(large < threshold, 0, 255).astype(np.uint8)
+            try:
+                texts.append(pytesseract.image_to_string(dark, config=config))
+                texts.append(pytesseract.image_to_string(dark, config="--psm 6 -c tessedit_char_whitelist=0123456789/"))
+            except Exception:
+                continue
+        binary = cv2.threshold(large, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1]
         try:
-            texts.append(pytesseract.image_to_string(sharp, config=config))
             texts.append(pytesseract.image_to_string(binary, config=config))
-            texts.append(pytesseract.image_to_string(adapt, config=config))
             texts.append(pytesseract.image_to_string(cv2.bitwise_not(binary), config=config))
         except Exception:
             continue
@@ -339,12 +343,15 @@ def read_card(bgr: np.ndarray) -> OcrRead:
 
 def parse_collector(text: str) -> tuple[str, str, str]:
     """Return (number, printed total, set code) from a bottom-strip reading."""
-    match = _NUMBER.search(text or "")
+    found = list(_NUMBER.finditer(text or ""))
     number = ""
     total = ""
-    if match:
-        number = match.group(1).upper()
-        total = match.group(2).upper()
+    if found:
+        counts: dict[tuple[str, str], int] = {}
+        for match in found:
+            key = (match.group(1).upper(), match.group(2).upper())
+            counts[key] = counts.get(key, 0) + 1
+        number, total = max(counts, key=lambda key: (counts[key], len(key[1]), len(key[0])))
         if number.isdigit():
             number = str(int(number))
         if total.isdigit():

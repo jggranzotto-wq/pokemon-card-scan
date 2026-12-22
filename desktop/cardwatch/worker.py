@@ -84,6 +84,24 @@ def recognition_worker(commands: Queue, results: Queue) -> None:
             f"ocr_crop={match.ocr_crop or '-'} ocr_name={match.ocr_name!r} "
             f"ocr_number={match.ocr_number!r} status={match.status} conf={match.confidence:.2f} top={top}"
         )
+        try:
+            from .captures import save_scan_crop
+
+            warp = None if match.detection is None else match.detection.warp
+            save_scan_crop(
+                frame,
+                warp,
+                {
+                    "ocr_name": match.ocr_name,
+                    "ocr_number": match.ocr_number,
+                    "status": match.status,
+                    "confidence": match.confidence,
+                    "card_id": None if match.best is None else match.best.card.id,
+                    "top": top,
+                },
+            )
+        except Exception:
+            pass
         _put_latest(results, ("scan", match, event, encoded.tobytes() if ok else b"", log_line))
         if force:
             force = False

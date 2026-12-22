@@ -110,6 +110,11 @@ class LiveStateTests(unittest.TestCase):
             FrameMatch("uncertain", 0.5, Candidate(held, 0.2), [Candidate(held, 0.2), Candidate(other, 0.3)], detection=_box()),
             sharpness=120,
         )
+        session.leader_since -= 2
+        session.consider(
+            FrameMatch("uncertain", 0.5, Candidate(held, 0.2), [Candidate(held, 0.2), Candidate(other, 0.3)], detection=_box()),
+            sharpness=120,
+        )
         self.assertEqual(session.locked_id, "neo4-113")
         match, _event = session.consider(FrameMatch("no_card", 0.0, None), sharpness=80)
         self.assertIsNotNone(match.best)
