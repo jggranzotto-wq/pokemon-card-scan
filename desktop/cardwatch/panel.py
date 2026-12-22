@@ -125,19 +125,15 @@ def candidate_percent(distance: float) -> int:
 
 
 def _worth_showing(match: FrameMatch) -> bool:
-    """The big price is shown only for a real match. Weak guesses still list candidates."""
-    return (
-        match.best is not None
-        and match.status == "matched"
-        and match.confidence >= 0.64
-    )
+    """Show the top card whenever the scan produced a candidate."""
+    return match.best is not None
 
 
 def confidence_word(confidence: float, status: str) -> str:
     if status == "no_card":
         return "No card"
     if status != "matched":
-        return f"Not confident · {int(round(confidence * 100))}%"
+        return f"Best guess · {int(round(confidence * 100))}%"
     if confidence >= 0.82:
         word = "High"
     elif confidence >= 0.66:
@@ -413,42 +409,36 @@ class PricePanel(QWidget):
             self._set_lock("Pinned by you")
             self._render_banner()
             return
-        if not _worth_showing(match):
+        if match.best is None:
             self.card = None
             self._set_lock("Live")
             self.headline_amount.setVisible(False)
             self.headline_amount.setText("")
             self.headline_title.setText("")
             self.headline_detail.setText("")
-            self._fill_alts(match.alternatives or ([match.best] if match.best is not None else []))
-            if match.best is None:
-                self.name.setText("No card detected" if match.detection is None else "Not confident")
-                self.meta.setText("")
-                if match.note:
-                    self.show_reading(match.note)
-                    return
-                self._set_banner(
-                    "No card detected" if match.detection is None else "Not confident. No price until a card is clear.",
-                    "The previous card is not kept on screen.",
-                    "#24262e",
-                    "#d5d8e0",
-                )
+            self._fill_alts(match.alternatives)
+            self.name.setText("No card detected")
+            self.meta.setText("")
+            if match.note:
+                self.show_reading(match.note)
                 return
-            card = match.best.card
-            self.name.setText(card.name)
-            self.meta.setText(f"{card.set_name} · {card.printed_number}")
-            percent = candidate_percent(match.best.distance)
             self._set_banner(
-                f"Not confident · {percent}%. Pick a row if this is the card.",
-                "The price stays hidden until the match is clear.",
-                "#3a2a12",
-                "#ffd59a",
+                "No card detected",
+                "No candidate stayed in the region.",
+                "#24262e",
+                "#d5d8e0",
             )
+            return
+        if self.card is None or self.card.id != match.best.card.id:
+            printings = []
+            if self._index is not None:
+                printings = self._index.same_name(match.best.card.name)
+            self.show_card(match.best.card, printings or [match.best.card], match)
             return
         if not self._searching:
             self._fill_alts(match.alternatives)
             self._set_lock("Auto")
-        self._render_banner()
+        self._render()
 
     def variant_id(self) -> str:
         data = self.variant.currentData()
@@ -649,16 +639,14 @@ class PricePanel(QWidget):
             return
         word = confidence_word(self._confidence, self._status)
         if self._status == "matched":
-            self._set_banner(self._signal_banner(f"Match · {word}"), word, "#143024", "#b8ffcf")
-        elif self._status == "uncertain":
+            self._set_banner(self._signal_banner(f"Matched · {word}"), word, "#143024", "#b8ffcf")
+        else:
             self._set_banner(
-                self._signal_banner(f"Not confident · {word}"),
-                "Close printings are in the candidate list. Press 1-9 to pin one.",
+                self._signal_banner(word if word.startswith("Best guess") else f"Best guess · {word}"),
+                "Best guess. Other printings are in the list. Press 1-9 to pin one.",
                 "#3a2a12",
                 "#ffd59a",
             )
-        else:
-            self._set_banner(word, word, "#24262e", "#d5d8e0")
 
     def _render(self) -> None:
         self._render_banner()
@@ -693,7 +681,9 @@ class PricePanel(QWidget):
         else:
             self.collectr_amount.setText(f"Collectr · {view.collectr_amount}")
             self.collectr_amount.setToolTip(view.collectr_detail or "")
-        if view.headline_amount.startswith("$"):
+        if self._status != "matched" and not self.manual_locked:
+            self.headline_amount.setStyleSheet("color:#ffd59a;font-size:28px;font-weight:700;")
+        elif view.headline_amount.startswith("$"):
             self.headline_amount.setStyleSheet("color:#8dffb0;font-size:28px;font-weight:700;")
         else:
             self.headline_amount.setStyleSheet("color:#ffd59a;font-size:22px;font-weight:700;")

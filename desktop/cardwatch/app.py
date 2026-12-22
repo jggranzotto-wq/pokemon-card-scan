@@ -665,12 +665,10 @@ class MainWindow(QMainWindow):
                 if match is not None:
                     self.panel.update_live(match)
                 return
-        if match is not None and match.note and not _worth_showing(match):
-            self.session.locked_id = None
+        if match is not None and match.note and match.best is None:
             self.panel.show_reading(match.note)
             return
-        if match is None or not _worth_showing(match):
-            self.session.locked_id = None
+        if match is None or match.best is None:
             if match is not None:
                 self.panel.update_live(match)
             return

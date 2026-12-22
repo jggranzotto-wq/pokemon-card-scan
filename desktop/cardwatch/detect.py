@@ -211,6 +211,8 @@ def detect_candidates(frame: np.ndarray, limit: int = 4) -> list[Detection]:
     detections: list[Detection] = []
     for quad, score in quads[: max(limit, 1)]:
         full_quad = quad.reshape(4, 2).astype(np.float32) / scale
+        if not quad_fits_card(full_quad, frame.shape[1], frame.shape[0]):
+            continue
         warp = warp_quad(frame, full_quad)
         if warp is None or not looks_like_card(warp):
             continue
@@ -218,6 +220,22 @@ def detect_candidates(frame: np.ndarray, limit: int = 4) -> list[Detection]:
         if len(detections) >= limit:
             break
     return detections
+
+
+def quad_fits_card(polygon: np.ndarray, frame_width: int, frame_height: int) -> bool:
+    """A card is about 0.716 wide. The whole selected region is not a card."""
+    pts = np.asarray(polygon, dtype=np.float32).reshape(4, 2)
+    rect = cv2.minAreaRect(pts)
+    width, height = rect[1]
+    if width < 8 or height < 8:
+        return False
+    aspect = width / height
+    portrait = 0.68 <= aspect <= 0.76
+    landscape = 1.32 <= aspect <= 1.47
+    if not portrait and not landscape:
+        return False
+    area = float(width * height) / max(1.0, float(frame_width * frame_height))
+    return area <= 0.90
 
 
 def looks_like_card(warp: np.ndarray) -> bool:

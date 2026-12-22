@@ -7,8 +7,10 @@ not silently treated as the card in the picture.
 
 from __future__ import annotations
 
+import time
 from collections import Counter, deque
 from dataclasses import dataclass, field
+from difflib import SequenceMatcher
 
 import numpy as np
 
@@ -60,12 +62,57 @@ def _confidence(best: float, margin: float) -> float:
     return max(0.0, min(1.0, 0.62 * similarity + 0.38 * margin_score))
 
 
-def _name_agrees(guess: str, card_name: str) -> bool:
-    tokens = {part.casefold() for part in guess.split() if len(part) >= 3}
-    if not tokens:
+# Team Rocket and gym-leader cards put the owner in front of the Pokémon name.
+OWNER_PREFIXES = (
+    "dark",
+    "light",
+    "brock's",
+    "misty's",
+    "erika's",
+    "lt. surge's",
+    "koga's",
+    "sabrina's",
+    "blaine's",
+    "giovanni's",
+    "rocket's",
+)
+
+
+def _fold_name(value: str) -> str:
+    return " ".join((value or "").casefold().replace("-", " ").replace("'", "'").split())
+
+
+def _owner_prefix(name: str) -> str:
+    folded = _fold_name(name)
+    for prefix in OWNER_PREFIXES:
+        if folded == prefix or folded.startswith(prefix + " "):
+            return prefix
+    return ""
+
+
+def _longer_name_exists(name: str, names: list[str] | None) -> bool:
+    """Sylveon is not a finished read when the catalog also has Sylveon ex."""
+    if not names:
         return False
-    name_tokens = {part.casefold() for part in card_name.replace("-", " ").split()}
-    return bool(tokens & name_tokens)
+    folded = _fold_name(name)
+    return any(_fold_name(other).startswith(folded + " ") for other in names)
+
+
+def names_agree(guess: str, card_name: str, minimum: float = 0.85) -> bool:
+    """True when the OCR name is the same card name, including Dark / Light owners."""
+    left = _fold_name(guess)
+    right = _fold_name(card_name)
+    if not left or not right:
+        return False
+    if _owner_prefix(left) != _owner_prefix(right):
+        return False
+    if left == right:
+        return True
+    return SequenceMatcher(None, left, right).ratio() >= minimum
+
+
+def _name_agrees(guess: str, card_name: str) -> bool:
+    return names_agree(guess, card_name)
 
 
 def _rank(index: CardIndex, features, ocr: OcrRead | None) -> list[Candidate]:
@@ -138,14 +185,15 @@ def rank_by_name(index: CardIndex, features, name: str, ocr: OcrRead, detection:
     # The name is known, so show that Pokémon even when the photo hashes poorly.
     # Lock only when this printing is clearly ahead of the other printings.
     confidence = _confidence(min(best.distance, 0.45), margin)
-    # The name is already known. A printing that leads the other printings of
-    # that name, and is not a wild visual miss, is the card to price.
-    if best.distance <= 0.42 and margin >= 0.04:
+    # The name is already known. Price the best image match among that name's
+    # printings. Other printings stay in the list as one-click alternatives.
+    # A name read prices the card. Call it Matched only when the picture is
+    # also close, so a dropped "ex" does not lock the wrong printing.
+    if names_agree(name, best.card.name) and not _longer_name_exists(name, index.all_names()):
         status = "matched"
         confidence = max(confidence, 0.72)
     else:
         status = "uncertain"
-        confidence = min(max(confidence, 0.35), 0.6)
     return FrameMatch(
         status=status,
         confidence=confidence,
@@ -266,7 +314,20 @@ def identify_frame(frame, index: CardIndex, *, ocr: bool = False) -> FrameMatch:
     if winner.best is None and slab is not None:
         winner.note = slab.summary
         winner.ocr_name = slab.name or winner.ocr_name
-    return _rerank_embeddings(winner)
+    return confirm_named_match(_rerank_embeddings(winner), index.all_names() if ocr else None)
+
+
+def confirm_named_match(match: FrameMatch, names: list[str] | None = None) -> FrameMatch:
+    """A name read that matches the top candidate is enough to price that card."""
+    if match.best is None or not match.ocr_name:
+        return match
+    if not names_agree(match.ocr_name, match.best.card.name):
+        return match
+    if _longer_name_exists(match.ocr_name, names):
+        return match
+    match.status = "matched"
+    match.confidence = max(match.confidence, 0.72)
+    return match
 
 
 def _rerank_embeddings(match: FrameMatch) -> FrameMatch:
@@ -343,6 +404,10 @@ class WatchSession:
         self.total_votes: Counter[str] = Counter()
         self.code_votes: Counter[str] = Counter()
         self._polygon: np.ndarray | None = None
+        self.distances: dict[str, float] = {}
+        self.held: FrameMatch | None = None
+        self.held_at = 0.0
+        self.HOLD_SECONDS = 5.0
 
     def reset(self) -> None:
         self.history.clear()
@@ -357,6 +422,9 @@ class WatchSession:
         self.total_votes.clear()
         self.code_votes.clear()
         self._polygon = None
+        self.distances.clear()
+        self.held = None
+        self.held_at = 0.0
 
     def push(self, frame, index: CardIndex, *, ocr: bool = False, force: bool = False) -> tuple[FrameMatch, str]:
         match = identify_frame(frame, index, ocr=ocr or force)
@@ -368,12 +436,14 @@ class WatchSession:
 
     def consider(self, match: FrameMatch, *, sharpness: float = 100.0, force: bool = False) -> tuple[FrameMatch, str]:
         self.history.append(match)
-        if match.best is None:
-            # The card left, or nothing readable is in the region. Drop the auto lock
-            # immediately so the previous price cannot stay on screen.
+        if match.best is None or match.status == "no_card":
+            self.misses += 1
+            # A blank or full-region frame must not wipe a card that just matched.
+            if self.held is not None and time.monotonic() - self.held_at < self.HOLD_SECONDS:
+                return self.held, "hold"
             self.locked_id = None
             self.locked_confidence = 0.0
-            self.misses += 1
+            self.held = None
             return match, "hold"
         if not self._same_card(match):
             self.scores.clear()
@@ -425,6 +495,7 @@ class WatchSession:
             bonus = 1.0
             if voted_number and numbers_match(card.number, voted_number):
                 bonus += 0.8
+            self.distances[card.id] = candidate.distance
             self.scores[card.id] = self.scores.get(card.id, 0.0) * self.DECAY + weight * max(0.05, 1.0 - candidate.distance) * bonus
         for card_id in list(self.scores):
             if card_id not in seen:
@@ -473,7 +544,7 @@ class WatchSession:
             if self.shown_name and not _name_agrees(self.shown_name, stored.name) and stored.name.casefold() != card.name.casefold():
                 continue
             score = self.scores[card_id]
-            alternatives.append(Candidate(stored, max(0.0, 1.0 - min(score, 1.0))))
+            alternatives.append(Candidate(stored, self.distances.get(card_id, 0.4)))
         if not alternatives:
             alternatives = [Candidate(card, 0.2)]
         best = next((item for item in alternatives if item.card.id == card.id), alternatives[0])
@@ -484,20 +555,17 @@ class WatchSession:
         set_hit = bool(match.best) and match.best.card.set_id == card.set_id and number_hit
         signals = _signal_text(name_hit, number_hit, set_hit, image_hit)
         agreed = sum(1 for flag in (name_hit, number_hit, set_hit, image_hit) if flag)
-        if match.status == "matched" and name_hit and image_hit:
+        if (match.status == "matched" and name_hit) or (agreed >= 2 and number_hit):
             status = "matched"
             confidence = max(match.confidence, 0.72)
-        elif agreed >= 2 and number_hit:
-            status = "matched"
-            confidence = max(match.confidence, 0.8)
         elif name_hit or image_hit:
             status = "uncertain"
-            confidence = min(match.confidence or 0.45, 0.6)
+            confidence = match.confidence or 0.45
         else:
             status = match.status
             confidence = match.confidence
         self.locked_confidence = confidence
-        return FrameMatch(
+        stable = FrameMatch(
             status=status,
             confidence=confidence,
             best=best,
@@ -508,3 +576,7 @@ class WatchSession:
             margin=match.margin,
             signals=signals,
         )
+        if stable.best is not None:
+            self.held = stable
+            self.held_at = time.monotonic()
+        return stable

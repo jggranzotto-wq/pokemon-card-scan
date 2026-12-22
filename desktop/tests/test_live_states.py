@@ -67,8 +67,10 @@ class LiveStateTests(unittest.TestCase):
         labels = [panel.alts.item(row).text() for row in range(panel.alts.count())]
         self.assertTrue(any("Tyranitar" in label for label in labels))
         self.assertTrue(any("Kricketune" in label for label in labels))
-        self.assertFalse(panel.headline_amount.isVisible())
-        self.assertIn("Not confident", panel.banner.text())
+        self.assertEqual(panel.card.id, "neo4-113")
+        self.assertFalse(panel.headline_amount.isHidden())
+        self.assertIn("10.00", panel.headline_amount.text())
+        self.assertIn("Best guess", panel.banner.text())
 
     def test_search_finds_lvx_and_pins(self):
         darkrai = card("dp-1", "Darkrai LV.X")
@@ -106,6 +108,10 @@ class LiveStateTests(unittest.TestCase):
             sharpness=120,
         )
         self.assertEqual(session.locked_id, "neo4-113")
+        match, _event = session.consider(FrameMatch("no_card", 0.0, None), sharpness=80)
+        self.assertIsNotNone(match.best)
+        self.assertEqual(match.best.card.id, "neo4-113")
+        session.held_at -= 6
         match, _event = session.consider(FrameMatch("no_card", 0.0, None), sharpness=80)
         self.assertIsNone(match.best)
         self.assertIsNone(session.locked_id)
