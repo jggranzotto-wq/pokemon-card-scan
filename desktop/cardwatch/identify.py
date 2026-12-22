@@ -138,11 +138,14 @@ def rank_by_name(index: CardIndex, features, name: str, ocr: OcrRead, detection:
     # The name is known, so show that Pokémon even when the photo hashes poorly.
     # Lock only when this printing is clearly ahead of the other printings.
     confidence = _confidence(min(best.distance, 0.45), margin)
-    if best.distance <= 0.48 and margin >= 0.04 and confidence >= 0.64:
+    # The name is already known. A printing that leads the other printings of
+    # that name, and is not a wild visual miss, is the card to price.
+    if best.distance <= 0.42 and margin >= 0.04:
         status = "matched"
+        confidence = max(confidence, 0.72)
     else:
         status = "uncertain"
-        confidence = min(confidence, 0.6)
+        confidence = min(max(confidence, 0.35), 0.6)
     return FrameMatch(
         status=status,
         confidence=confidence,
@@ -455,7 +458,10 @@ class WatchSession:
         set_hit = bool(match.best) and match.best.card.set_id == card.set_id and number_hit
         signals = _signal_text(name_hit, number_hit, set_hit, image_hit)
         agreed = sum(1 for flag in (name_hit, number_hit, set_hit, image_hit) if flag)
-        if agreed >= 2 and number_hit:
+        if match.status == "matched" and name_hit and image_hit:
+            status = "matched"
+            confidence = max(match.confidence, 0.72)
+        elif agreed >= 2 and number_hit:
             status = "matched"
             confidence = max(match.confidence, 0.8)
         elif name_hit or image_hit:

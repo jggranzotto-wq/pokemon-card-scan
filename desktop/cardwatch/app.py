@@ -45,6 +45,7 @@ from .features import decode_image
 from .hotkeys import HotkeyBridge, start_windows_hotkeys
 from .http_util import get_bytes
 from .identify import FrameMatch, WatchSession, _name_agrees
+from .ocr import sharpness
 from .manual_lock import ManualLock
 from .panel import PricePanel, _worth_showing
 from .pricing import fetch_usd_cad, quote_collectr
@@ -566,6 +567,20 @@ class MainWindow(QMainWindow):
                     # OCR on a forced scan and about once a second. Visual matching runs every frame.
                     # Read the name on every detected frame. A legible name is what stops a stale card staying up.
                     match, event = self.session.push(frame, index, ocr=True, force=force)
+                    top = [
+                        (item.card.id, round(item.distance, 3))
+                        for item in (match.alternatives or [])[:3]
+                    ]
+                    log.info(
+                        "scan quad=%s sharp=%.0f ocr_name=%r ocr_number=%r status=%s conf=%.2f top=%s",
+                        match.detection is not None,
+                        sharpness(frame) if frame is not None else 0,
+                        match.ocr_name,
+                        match.ocr_number,
+                        match.status,
+                        match.confidence,
+                        top,
+                    )
                 color = (80, 220, 140) if match.status == "matched" else (80, 180, 255)
                 preview = draw_detection(frame, match.detection, color)
             except Exception as error:

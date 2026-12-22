@@ -107,6 +107,7 @@ def catalog_name_in_text(text: str, names: list[str]) -> str | None:
     if not folded:
         return None
     padded = f" {folded} "
+    compact = re.sub(r"[^a-z0-9]", "", folded)
     best: str | None = None
     for name in names:
         token = re.sub(r"[^a-z0-9]+", " ", name.casefold()).strip()
@@ -114,6 +115,12 @@ def catalog_name_in_text(text: str, names: list[str]) -> str | None:
             continue
         if f" {token} " in padded and (best is None or len(token) > len(best)):
             best = name
+    if best is None:
+        # Stream OCR often glues the name to the previous word ("SvecdgNinetales").
+        for name in sorted(names, key=len, reverse=True):
+            token = re.sub(r"[^a-z0-9]", "", name.casefold())
+            if len(token) >= 6 and token in compact:
+                return name
     if best:
         return best
     ocr_tokens = [part for part in folded.split() if len(part) >= 6]
@@ -138,7 +145,7 @@ def read_scene(bgr: np.ndarray) -> OcrRead:
         return OcrRead("", "", "", "", False)
     pytesseract.pytesseract.tesseract_cmd = command
     height, width = bgr.shape[:2]
-    scale = 900 / max(width, 1)
+    scale = 1400 / max(width, 1)
     small = cv2.resize(bgr, (max(1, int(width * scale)), max(1, int(height * scale))), interpolation=cv2.INTER_AREA)
     gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
     try:

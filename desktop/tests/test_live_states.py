@@ -53,21 +53,22 @@ class LiveStateTests(unittest.TestCase):
         self.assertIn("No card", panel.name.text())
         self.assertEqual(panel.lock_label.text(), "Live")
 
-    def test_zero_percent_candidates_are_hidden(self):
+    def test_weak_candidates_stay_visible_without_a_price(self):
         panel = PricePanel()
         strong = card("neo4-113", "Shining Tyranitar", 10)
         noise = card("swsh-1", "Kricketune V")
         match = FrameMatch(
             "uncertain",
-            0.55,
-            Candidate(strong, 0.18),
-            [Candidate(strong, 0.18), Candidate(noise, 0.50)],
+            0.38,
+            Candidate(strong, 0.37),
+            [Candidate(strong, 0.37), Candidate(noise, 0.50)],
         )
-        panel.show_card(strong, [strong], match)
         panel.update_live(match)
         labels = [panel.alts.item(row).text() for row in range(panel.alts.count())]
         self.assertTrue(any("Tyranitar" in label for label in labels))
-        self.assertFalse(any("Kricketune" in label for label in labels))
+        self.assertTrue(any("Kricketune" in label for label in labels))
+        self.assertFalse(panel.headline_amount.isVisible())
+        self.assertIn("Not confident", panel.banner.text())
 
     def test_search_finds_lvx_and_pins(self):
         darkrai = card("dp-1", "Darkrai LV.X")

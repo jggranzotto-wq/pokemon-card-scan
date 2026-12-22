@@ -125,11 +125,12 @@ def candidate_percent(distance: float) -> int:
 
 
 def _worth_showing(match: FrameMatch) -> bool:
-    if match.best is None or match.status == "no_card":
-        return False
-    if match.confidence < 0.25:
-        return False
-    return candidate_percent(match.best.distance) >= 15
+    """The big price is shown only for a real match. Weak guesses still list candidates."""
+    return (
+        match.best is not None
+        and match.status == "matched"
+        and match.confidence >= 0.64
+    )
 
 
 def confidence_word(confidence: float, status: str) -> str:
@@ -419,17 +420,29 @@ class PricePanel(QWidget):
             self.headline_amount.setText("")
             self.headline_title.setText("")
             self.headline_detail.setText("")
-            self.name.setText("No card detected" if match.detection is None else "Not confident")
-            self.meta.setText("")
-            self._fill_alts(match.alternatives)
-            if match.note:
-                self.show_reading(match.note)
+            self._fill_alts(match.alternatives or ([match.best] if match.best is not None else []))
+            if match.best is None:
+                self.name.setText("No card detected" if match.detection is None else "Not confident")
+                self.meta.setText("")
+                if match.note:
+                    self.show_reading(match.note)
+                    return
+                self._set_banner(
+                    "No card detected" if match.detection is None else "Not confident. No price until a card is clear.",
+                    "The previous card is not kept on screen.",
+                    "#24262e",
+                    "#d5d8e0",
+                )
                 return
+            card = match.best.card
+            self.name.setText(card.name)
+            self.meta.setText(f"{card.set_name} · {card.printed_number}")
+            percent = candidate_percent(match.best.distance)
             self._set_banner(
-                "No card detected" if match.detection is None else "Not confident. No price until a card is clear.",
-                "The previous card is not kept on screen.",
-                "#24262e",
-                "#d5d8e0",
+                f"Not confident · {percent}%. Pick a row if this is the card.",
+                "The price stays hidden until the match is clear.",
+                "#3a2a12",
+                "#ffd59a",
             )
             return
         if not self._searching:
@@ -508,7 +521,7 @@ class PricePanel(QWidget):
         self.alts.clear()
         self._alt_cards = {}
         shown = []
-        visible = [candidate for candidate in alternatives if candidate_percent(candidate.distance) >= 15]
+        visible = list(alternatives[:8])
         for index, candidate in enumerate(visible, start=1):
             card = candidate.card
             shown.append(card)
