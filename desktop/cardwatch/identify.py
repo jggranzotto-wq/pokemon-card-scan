@@ -309,6 +309,10 @@ def identify_frame(frame, index: CardIndex, *, ocr: bool = False) -> FrameMatch:
                 if not named:
                     holo = read_holo_name(frame, fast=True)
                     named = catalog_name_in_text(holo, names) or ""
+                    if not named:
+                        half = frame[: max(1, frame.shape[0] // 2)]
+                        holo = read_holo_name(half, fast=False)
+                        named = catalog_name_in_text(holo, names) or ""
                     ocr_crop = "region-holo"
                     if named:
                         scene_read = OcrRead(holo, scene_read.number, scene_read.total, named, True, scene_read.set_code)

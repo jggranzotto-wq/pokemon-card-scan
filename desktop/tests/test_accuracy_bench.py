@@ -60,5 +60,8 @@ class AccuracyBenchTests(unittest.TestCase):
         capture_ok = match.ocr_name == "Infernape"
         print(f"bench office_last_capture -> ocr={match.ocr_name!r} status={match.status} ok={capture_ok}")
         self.assertEqual(hits, 3)
+        if not capture_ok:
+            from cardwatch.ocr import read_holo_name
+            print("capture holo", repr(read_holo_name(capture, fast=True)[:400]))
         self.assertTrue(capture_ok)
         print(f"bench exact {hits}/3 labeled, capture name {capture_ok}")
