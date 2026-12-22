@@ -66,6 +66,7 @@ def ocr_engine_status() -> tuple[bool, str]:
 
 
 def tesseract_command() -> str | None:
+    os.environ.setdefault("OMP_THREAD_LIMIT", "2")
     override = os.environ.get("TESSERACT_CMD", "").strip()
     candidates = [
         override,
@@ -118,6 +119,10 @@ def _edit_distance(left: str, right: str) -> int:
     return prev[-1]
 
 
+def _fold_card_name(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", (name or "").casefold())
+
+
 def catalog_name_in_text(text: str, names: list[str]) -> str | None:
     """Longest catalog name that the OCR text actually contains, with a one-edit fallback."""
     folded = re.sub(r"[^a-z0-9]+", " ", (text or "").casefold()).strip()
@@ -137,18 +142,69 @@ def catalog_name_in_text(text: str, names: list[str]) -> str | None:
         for name in sorted(names, key=len, reverse=True):
             token = re.sub(r"[^a-z0-9]", "", name.casefold())
             if len(token) >= 6 and token in compact:
-                return name
-    if best:
-        return best
+                best = name
+                break
+    # "Mewtwo" is inside a misread "MewtworGx". Prefer the longer GX name when it fits.
     ocr_tokens = [part for part in folded.split() if len(part) >= 6]
     for name in names:
         token = re.sub(r"[^a-z0-9]+", "", name.casefold())
         if len(token) < 6:
             continue
         for word in ocr_tokens:
-            if _edit_distance(word, token) <= 1:
-                return name
-    return None
+            if _edit_distance(word, token) <= 1 and (best is None or len(token) > len(_fold_card_name(best))):
+                best = name
+    # Holo and GX banners often drop a letter or glue the suffix on.
+    from difflib import SequenceMatcher
+
+    words = folded.split()
+    chunks = words + [words[i] + words[i + 1] for i in range(len(words) - 1)]
+    fuzzy = None
+    fuzzy_len = 0
+    for name in names:
+        target = _fold_card_name(name)
+        if len(target) < 5:
+            continue
+        for chunk in chunks:
+            if len(chunk) < 5:
+                continue
+            if SequenceMatcher(None, chunk, target).ratio() >= 0.84 and len(target) > fuzzy_len:
+                fuzzy = name
+                fuzzy_len = len(target)
+    if fuzzy and (best is None or len(_fold_card_name(fuzzy)) > len(_fold_card_name(best))):
+        suffix = _fold_card_name(fuzzy)
+        base = _fold_card_name(best or "")
+        extra = suffix[len(base) :] if base and suffix.startswith(base) else ""
+        # Only take the longer GX/EX/V name when that suffix was actually read.
+        if extra and extra not in compact and extra not in {"gx", "ex", "v", "vmax"}:
+            return fuzzy
+        if extra in {"gx", "ex", "v", "vmax"} and extra not in folded.split() and extra not in compact:
+            return best or fuzzy
+        return fuzzy
+    return best
+
+
+def read_holo_name(bgr: np.ndarray) -> str:
+    """Read a shiny name banner with several binarizations and a 3x upscale."""
+    command = tesseract_command()
+    if not command or bgr is None or bgr.size == 0:
+        return ""
+    import pytesseract
+
+    pytesseract.pytesseract.tesseract_cmd = command
+    up = cv2.resize(bgr, None, fx=3.0, fy=3.0, interpolation=cv2.INTER_CUBIC)
+    gray = cv2.cvtColor(up, cv2.COLOR_BGR2GRAY) if up.ndim == 3 else up
+    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(gray)
+    adaptive = cv2.adaptiveThreshold(clahe, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 31, 7)
+    variants = [gray, clahe, adaptive, cv2.bitwise_not(adaptive)]
+    if up.ndim == 3:
+        variants.extend(cv2.split(up))
+    texts = []
+    for image in variants:
+        try:
+            texts.append(pytesseract.image_to_string(image, config="--psm 7"))
+        except Exception:
+            continue
+    return "\n".join(texts)
 
 
 def read_scene(bgr: np.ndarray) -> OcrRead:

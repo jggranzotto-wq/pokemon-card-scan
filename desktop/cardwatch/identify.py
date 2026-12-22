@@ -25,6 +25,7 @@ from .ocr import (
     numbers_match,
     read_card,
     read_number_strip,
+    read_holo_name,
     read_scene,
     sharpness,
 )
@@ -286,6 +287,12 @@ def identify_frame(frame, index: CardIndex, *, ocr: bool = False) -> FrameMatch:
                 card_read = read_scene(card_top)
                 named = catalog_name_in_text(f"{card_read.name_guess}\n{card_read.text}", names) or ""
                 ocr_crop = "card-top"
+                if not named:
+                    holo = read_holo_name(card_top)
+                    named = catalog_name_in_text(holo, names) or ""
+                    ocr_crop = "card-top-holo"
+                    if named:
+                        card_read = OcrRead(holo, "", "", named, True)
                 if named:
                     scene_read = card_read
     slab = parse_slab(scene_read.text) if ocr else None
@@ -339,7 +346,7 @@ def identify_frame(frame, index: CardIndex, *, ocr: bool = False) -> FrameMatch:
         if features is not None:
             winner = rank_by_name(index, features, named, scene_read, winner.detection)
             winner.ocr_crop = ocr_crop
-    return confirm_named_match(_rerank_embeddings(winner), index.all_names() if ocr else None)
+    return confirm_named_match(_rerank_embeddings(winner, index), index.all_names() if ocr else None)
 
 
 def confirm_named_match(match: FrameMatch, names: list[str] | None = None) -> FrameMatch:
@@ -355,7 +362,7 @@ def confirm_named_match(match: FrameMatch, names: list[str] | None = None) -> Fr
     return match
 
 
-def _rerank_embeddings(match: FrameMatch) -> FrameMatch:
+def _rerank_embeddings(match: FrameMatch, index: CardIndex | None = None) -> FrameMatch:
     """When the CLIP model is already on disk, re-score the short list by image embedding."""
     if match.detection is None or not match.alternatives:
         return match
@@ -378,7 +385,34 @@ def _rerank_embeddings(match: FrameMatch) -> FrameMatch:
     best = rescored[0]
     match.alternatives = rescored[:8]
     match.best = best
+    # A weak CLIP score on the hash short list is not enough. Search the
+    # embeddings already computed for the catalog.
+    if best.distance > 0.28:
+        wider = _clip_catalog(query, index)
+        if wider:
+            match.alternatives = wider
+            match.best = wider[0]
     return match
+
+
+def _clip_catalog(query, index: CardIndex | None) -> list[Candidate]:
+    from .embed import embedding_cache_path
+
+    if index is None:
+        return []
+    scored: list[Candidate] = []
+    for card in index.cards:
+        path = embedding_cache_path(card.id)
+        if not path.is_file():
+            continue
+        vector = np.load(path)
+        similarity = float(np.dot(query, vector))
+        scored.append(Candidate(card, max(0.0, 1.0 - similarity)))
+        seen.add(card.id)
+    if len(scored) < 3:
+        return []
+    scored.sort(key=lambda item: item.distance)
+    return scored[:8]
 
 
 def _better(current: FrameMatch, winner: FrameMatch) -> bool:

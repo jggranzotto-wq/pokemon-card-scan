@@ -45,6 +45,7 @@ from .features import decode_image
 from .hotkeys import HotkeyBridge, start_windows_hotkeys
 from .http_util import get_bytes
 from .identify import FrameMatch, WatchSession, _name_agrees
+from .worker import start_worker
 from .ocr import ocr_engine_status, sharpness
 from .manual_lock import ManualLock
 from .panel import PricePanel, _worth_showing
@@ -227,6 +228,9 @@ class MainWindow(QMainWindow):
         self.capture: RegionCapture | None = None
         self.stop_event = threading.Event()
         self.watch_thread: threading.Thread | None = None
+        self.worker_process = None
+        self.worker_commands = None
+        self.worker_results = None
         self.running = False
         self.frozen = False
         self.force = False
@@ -494,6 +498,8 @@ class MainWindow(QMainWindow):
         if self.running:
             self.running = False
             self.watch_button.setText("Start watching")
+            if self.worker_commands is not None:
+                self.worker_commands.put(("run", False))
             return
         if self._region is None:
             QMessageBox.information(self, "Region", "Select the video region or a window first.")
@@ -533,11 +539,26 @@ class MainWindow(QMainWindow):
             self._ensure_thread()
 
     def _ensure_thread(self) -> None:
-        if self.watch_thread and self.watch_thread.is_alive():
+        if self.worker_process is not None and self.worker_process.is_alive():
+            self._send_worker_state()
             return
-        self.stop_event.clear()
-        self.watch_thread = threading.Thread(target=self._loop, name="cardwatch-watch", daemon=True)
-        self.watch_thread.start()
+        self.worker_process, self.worker_commands, self.worker_results = start_worker()
+        self._send_worker_state()
+
+    def _send_worker_state(self) -> None:
+        if self.worker_commands is None:
+            return
+        path = catalog_path()
+        self.worker_commands.put(("index", str(path) if path.is_file() else ""))
+        if self._region is not None:
+            self.worker_commands.put(("region", self._region))
+        if self.force:
+            self.worker_commands.put(("force", True))
+            self.force = False
+        elif self.frozen:
+            self.worker_commands.put(("freeze", True))
+        else:
+            self.worker_commands.put(("run", self.running))
 
     def _loop(self) -> None:
         while not self.stop_event.is_set():
@@ -610,6 +631,30 @@ class MainWindow(QMainWindow):
             self.capture.close()
             self.capture = None
 
+    def _take_worker_result(self) -> None:
+        if self.worker_results is None:
+            return
+        latest = None
+        while True:
+            try:
+                latest = self.worker_results.get_nowait()
+            except Exception:
+                break
+        if latest is None:
+            return
+        if latest[0] == "error":
+            self._notify(str(latest[1]))
+            return
+        _kind, match, event, jpeg, log_line = latest
+        log.info(log_line)
+        preview = None
+        if jpeg:
+            preview = cv2.imdecode(np.frombuffer(jpeg, dtype=np.uint8), cv2.IMREAD_COLOR)
+        with self._state_lock:
+            self._preview = preview
+            self._match = match
+            self._event = event
+
     def _poll(self) -> None:
         if self._notice and time.time() < self._notice_until:
             self.catalog_label.setText(self._notice)
@@ -619,6 +664,7 @@ class MainWindow(QMainWindow):
             self.watch_button.setText("Stop watching")
         elif not self.frozen:
             self.watch_button.setText("Start watching")
+        self._take_worker_result()
         with self._state_lock:
             preview = None if self._preview is None else self._preview
             match = self._match
@@ -642,6 +688,8 @@ class MainWindow(QMainWindow):
                 self.index = self._pending_index
                 self.session.reset()
             self.panel.bind_index(self.index)
+            if self.worker_commands is not None:
+                self.worker_commands.put(("index", str(catalog_path())))
             self._pending_index = None
             self.catalog_button.setEnabled(True)
             self.recent_button.setEnabled(True)
@@ -956,6 +1004,10 @@ class MainWindow(QMainWindow):
         self._remember_layout()
         self.stop_event.set()
         self.running = False
+        if self.worker_commands is not None:
+            self.worker_commands.put(("quit",))
+        if self.worker_process is not None:
+            self.worker_process.join(timeout=1.5)
         if self.watch_thread is not None:
             self.watch_thread.join(timeout=1.5)
         super().closeEvent(event)

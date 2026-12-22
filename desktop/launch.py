@@ -33,6 +33,9 @@ def _crash_log(text: str) -> None:
 
 
 def main() -> int:
+    import multiprocessing
+
+    multiprocessing.freeze_support()
     # A windowed exe has no console. Libraries that print must not see None.
     if sys.stdout is None:
         sys.stdout = _NullWriter()  # type: ignore[assignment]
