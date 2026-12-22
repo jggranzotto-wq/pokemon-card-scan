@@ -157,7 +157,7 @@ class PricePanel(QWidget):
     manual_card = Signal(object)
     unlock_clicked = Signal()
     add_clicked = Signal()
-    thumb_ready = Signal(str, bytes)
+    thumb_ready = Signal(str, object)
     search_ready = Signal(int, str, object)
 
     def __init__(self) -> None:
@@ -178,6 +178,9 @@ class PricePanel(QWidget):
         self._placeholder = _placeholder_icon()
         self._thumb_jobs: set[str] = set()
         self.thumb_ready.connect(self._apply_thumb)
+        self._thumb_queue: list[str] = []
+        self._thumb_timer = QTimer(self)
+        self._thumb_timer.timeout.connect(self._pump_thumbs)
 
         self.lock_label = QLabel("Live")
         self.lock_label.setObjectName("lockState")
@@ -237,6 +240,7 @@ class PricePanel(QWidget):
         self.alts = QListWidget()
         self.alts.setObjectName("candidates")
         self.alts.setIconSize(QSize(46, 64))
+        self.alts.verticalScrollBar().valueChanged.connect(lambda _value: self._queue_visible_thumbs())
         self.alts.setSpacing(4)
         self.alts.setMinimumHeight(72 * 4 + 16)
         self.alts.setUniformItemSizes(True)
@@ -540,11 +544,7 @@ class PricePanel(QWidget):
             self._add_row(card, f"{badge} {card.name} · {card.set_name} · {card.printed_number}{year}{tail}")
         if not shown:
             self.alts.addItem("No matches")
-        # Search rows only use thumbnails already on disk. Downloads stay off the UI thread.
-        for card in shown:
-            cached = recall(card.id)
-            if cached:
-                self._apply_thumb(card.id, cached)
+        self._queue_visible_thumbs()
 
     def _fill_alts(self, alternatives: list[Candidate]) -> None:
         if self._searching:
@@ -562,7 +562,7 @@ class PricePanel(QWidget):
             tail = f"  {price}" if price else ""
             badge = {"en": "EN", "ja": "JP", "zh-tw": "CN", "zh-cn": "CN"}.get(getattr(card, "language", "en") or "en", "EN")
             self._add_row(card, f"{prefix}{badge} {percent}%  {card.name} · {card.set_name} · {card.printed_number}{tail}")
-        self._request_many(shown)
+        self._queue_visible_thumbs()
 
     def _add_row(self, card: CatalogCard, label: str) -> None:
         self._alt_cards[card.id] = card
@@ -571,41 +571,53 @@ class PricePanel(QWidget):
         item.setSizeHint(QSize(0, 72))
         self.alts.addItem(item)
 
-    def _request_many(self, cards: list[CatalogCard]) -> None:
-        for card in cards:
-            self._request_thumb(card)
+    def _queue_visible_thumbs(self) -> None:
+        viewport = self.alts.viewport().rect()
+        for row in range(self.alts.count()):
+            item = self.alts.item(row)
+            if item is None or not item.data(Qt.UserRole):
+                continue
+            if not self.alts.visualItemRect(item).intersects(viewport):
+                continue
+            card_id = str(item.data(Qt.UserRole))
+            if card_id not in self._thumb_queue and card_id not in self._thumb_jobs:
+                self._thumb_queue.append(card_id)
+        if self._thumb_queue and not self._thumb_timer.isActive():
+            self._thumb_timer.start(0)
+
+    def _pump_thumbs(self) -> None:
+        batch = self._thumb_queue[:3]
+        self._thumb_queue = self._thumb_queue[3:]
+        if not self._thumb_queue:
+            self._thumb_timer.stop()
+        for card_id in batch:
+            card = self._alt_cards.get(card_id)
+            if card is not None:
+                self._request_thumb(card)
 
     def _request_thumb(self, card: CatalogCard) -> None:
-        cached = recall(card.id)
-        if cached:
-            self._apply_thumb(card.id, cached)
-            return
         if card.id in self._thumb_jobs:
             return
-        url = card.image_small or card.image_large
-        if not url:
-            return
         self._thumb_jobs.add(card.id)
+        url = card.image_small or card.image_large
 
         def work() -> None:
-            try:
-                data = get_bytes(url, headers={"Accept": "image/*"}, timeout=20, attempts=2)
-                remember(card.id, data)
-            except Exception:
-                data = b""
+            data = recall(card.id) or b""
+            if not data and url:
+                try:
+                    data = get_bytes(url, headers={"Accept": "image/*"}, timeout=20, attempts=2)
+                    remember(card.id, data)
+                except Exception:
+                    data = b""
+            image = QImage.fromData(data) if data else QImage()
             self._thumb_jobs.discard(card.id)
-            if data:
-                self.thumb_ready.emit(card.id, data)
+            if not image.isNull():
+                self.thumb_ready.emit(card.id, image)
 
         QThreadPool.globalInstance().start(_Job(work))
 
-    def _apply_thumb(self, card_id: str, data: bytes) -> None:
-        pixmap = QPixmap()
-        if not pixmap.loadFromData(data):
-            image = QImage.fromData(data)
-            if image.isNull():
-                return
-            pixmap = QPixmap.fromImage(image)
+    def _apply_thumb(self, card_id: str, image: QImage) -> None:
+        pixmap = QPixmap.fromImage(image)
         icon = QIcon(pixmap.scaled(46, 64, Qt.KeepAspectRatio, Qt.SmoothTransformation))
         for row in range(self.alts.count()):
             item = self.alts.item(row)

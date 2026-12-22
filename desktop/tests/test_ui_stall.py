@@ -33,6 +33,13 @@ class UiStallTests(unittest.TestCase):
             name = "Steenee" if index % 17 == 0 else ("Tauros" if index % 19 == 0 else f"Filler{index}")
             cards.append(_card(f"t-{index}", name, 2000 + (index % 20)))
         blank = np.zeros((16, 12, 3), np.uint8)
+        from cardwatch.thumbs import remember
+        import cv2
+
+        ok, encoded = cv2.imencode(".png", np.full((88, 64, 3), 180, np.uint8))
+        self.assertTrue(ok)
+        for card in cards:
+            remember(card.id, encoded.tobytes())
         panel = PricePanel()
         panel.bind_index(CardIndex(cards, [compute_features(blank) for _ in cards]))
         panel.candidate_panel.show()
