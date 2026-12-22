@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import threading
 
-from PySide6.QtCore import Qt, QSize, Signal
+from PySide6.QtCore import QObject, QRunnable, Qt, QSize, QThreadPool, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -120,6 +120,15 @@ def _market_label(card: CatalogCard) -> str:
     return ""
 
 
+class _Job(QRunnable):
+    def __init__(self, fn) -> None:
+        super().__init__()
+        self._fn = fn
+
+    def run(self) -> None:
+        self._fn()
+
+
 def candidate_percent(distance: float) -> int:
     return max(0, min(100, int(round((1.0 - distance / 0.42) * 100))))
 
@@ -149,6 +158,7 @@ class PricePanel(QWidget):
     unlock_clicked = Signal()
     add_clicked = Signal()
     thumb_ready = Signal(str, bytes)
+    search_ready = Signal(int, str, object)
 
     def __init__(self) -> None:
         super().__init__()
@@ -214,7 +224,12 @@ class PricePanel(QWidget):
 
         self.search = QLineEdit()
         self.search.setPlaceholderText("Search name or number, Enter to lock")
-        self.search.textChanged.connect(self._search)
+        self.search.textChanged.connect(self._search_typed)
+        self._search_timer = QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.timeout.connect(self._search_now)
+        self._search_token = 0
+        self.search_ready.connect(self._show_search_results)
         self.search.returnPressed.connect(self._lock_first_result)
         self.back_live = QPushButton("Back to live")
         self.back_live.setVisible(False)
@@ -487,20 +502,37 @@ class PricePanel(QWidget):
         self.alts.clear()
         self._alt_cards = {}
 
-    def _search(self, text: str) -> None:
+    def _search_typed(self, text: str) -> None:
         query = text.strip()
         self._searching = bool(query)
         self.back_live.setVisible(self._searching)
         if not self._searching:
+            self._search_timer.stop()
             return
         self._set_lock("Search")
+        self._search_timer.start(250)
+
+    def _search_now(self) -> None:
+        query = self.search.text().strip()
+        if not query or self._index is None:
+            return
+        self._search_token += 1
+        token = self._search_token
+        index = self._index
+
+        def work() -> None:
+            hits = index.search_text(query, limit=60)
+            self.search_ready.emit(token, query, hits)
+
+        QThreadPool.globalInstance().start(_Job(work))
+
+    def _show_search_results(self, token: int, query: str, hits: object) -> None:
+        if token != self._search_token or self.search.text().strip() != query:
+            return
         self.alts.clear()
         self._alt_cards = {}
-        if self._index is None:
-            return
-        shown = []
-        for card in self._index.search_text(query):
-            shown.append(card)
+        shown = list(hits or [])
+        for card in shown:
             badge = {"en": "EN", "ja": "JP", "zh-tw": "CN", "zh-cn": "CN"}.get(getattr(card, "language", "en") or "en", "EN")
             year = f" · {card.set_year}" if card.set_year else ""
             price = _market_label(card)
@@ -508,7 +540,11 @@ class PricePanel(QWidget):
             self._add_row(card, f"{badge} {card.name} · {card.set_name} · {card.printed_number}{year}{tail}")
         if not shown:
             self.alts.addItem("No matches")
-        self._request_many(shown)
+        # Search rows only use thumbnails already on disk. Downloads stay off the UI thread.
+        for card in shown:
+            cached = recall(card.id)
+            if cached:
+                self._apply_thumb(card.id, cached)
 
     def _fill_alts(self, alternatives: list[Candidate]) -> None:
         if self._searching:
@@ -561,7 +597,7 @@ class PricePanel(QWidget):
             if data:
                 self.thumb_ready.emit(card.id, data)
 
-        threading.Thread(target=work, daemon=True).start()
+        QThreadPool.globalInstance().start(_Job(work))
 
     def _apply_thumb(self, card_id: str, data: bytes) -> None:
         pixmap = QPixmap()

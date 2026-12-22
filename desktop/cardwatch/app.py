@@ -9,7 +9,7 @@ from dataclasses import replace
 
 import cv2
 import numpy as np
-from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QPoint, QRect, QRunnable, QSize, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QKeySequence, QPainter, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -634,13 +634,9 @@ class MainWindow(QMainWindow):
     def _take_worker_result(self) -> None:
         if self.worker_results is None:
             return
-        latest = None
-        while True:
-            try:
-                latest = self.worker_results.get_nowait()
-            except Exception:
-                break
-        if latest is None:
+        try:
+            latest = self.worker_results.get_nowait()
+        except Exception:
             return
         if latest[0] == "error":
             self._notify(str(latest[1]))
@@ -815,7 +811,7 @@ class MainWindow(QMainWindow):
                 with self._state_lock:
                     self._pending_quote = (card.id, quote)
 
-        threading.Thread(target=work, daemon=True).start()
+        QThreadPool.globalInstance().start(_NetJob(work))
 
     def _queue_price(self, card: CatalogCard) -> None:
         if card.prices:
@@ -833,7 +829,7 @@ class MainWindow(QMainWindow):
                 with self._state_lock:
                     self._pending_price = clone
 
-        threading.Thread(target=work, daemon=True).start()
+        QThreadPool.globalInstance().start(_NetJob(work))
 
     def _queue_image(self, card: CatalogCard) -> None:
         url = card.image_large or card.image_small
@@ -850,7 +846,7 @@ class MainWindow(QMainWindow):
                 qimage = None
             self._pending_image = (card.id, qimage)
 
-        threading.Thread(target=work, daemon=True).start()
+        QThreadPool.globalInstance().start(_NetJob(work))
 
     def _refresh_fx(self) -> None:
         self._fx_at = time.time()
@@ -859,7 +855,7 @@ class MainWindow(QMainWindow):
             rate, label = fetch_usd_cad(self._env())
             self._pending_fx = (rate, label)
 
-        threading.Thread(target=work, daemon=True).start()
+        QThreadPool.globalInstance().start(_NetJob(work))
 
     def _add_to_collection(self) -> None:
         card = self.panel.card
@@ -882,7 +878,7 @@ class MainWindow(QMainWindow):
             self._notify(remote)
             log.info("collection remote save ok=%s %s", ok, remote)
 
-        threading.Thread(target=work, daemon=True).start()
+        QThreadPool.globalInstance().start(_NetJob(work))
 
     def _settings(self) -> None:
         dialog = SettingsDialog(self.config, self)
@@ -952,7 +948,7 @@ class MainWindow(QMainWindow):
             finally:
                 self._syncing = False
 
-        threading.Thread(target=work, daemon=True).start()
+        QThreadPool.globalInstance().start(_NetJob(work))
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -1022,9 +1018,50 @@ def configure_logging() -> None:
     )
 
 
+class _NetJob(QRunnable):
+    def __init__(self, fn) -> None:
+        super().__init__()
+        self._fn = fn
+
+    def run(self) -> None:
+        self._fn()
+
+
+def start_ui_watchdog(log_path) -> None:
+    """If the Qt event loop stalls for more than a second, dump every thread stack."""
+    import faulthandler
+
+    beat = {"at": time.monotonic()}
+
+    def mark() -> None:
+        beat["at"] = time.monotonic()
+
+    timer = QTimer()
+    timer.timeout.connect(mark)
+    timer.start(200)
+    # Keep the timer alive for the life of the process.
+    start_ui_watchdog._timer = timer  # type: ignore[attr-defined]
+
+    def watch() -> None:
+        dumped = False
+        while True:
+            time.sleep(0.25)
+            if time.monotonic() - beat["at"] > 1.0:
+                if not dumped:
+                    with open(log_path, "a", encoding="utf-8") as handle:
+                        handle.write("\nUI thread stalled for more than 1 s\n")
+                        faulthandler.dump_traceback(handle, all_threads=True)
+                    dumped = True
+            else:
+                dumped = False
+
+    threading.Thread(target=watch, name="cardwatch-ui-watchdog", daemon=True).start()
+
+
 def run_app() -> None:
     configure_logging()
     app = QApplication.instance() or QApplication([])
+    start_ui_watchdog(data_dir() / "cardwatch.log")
     window = MainWindow()
     window.show()
     app.exec()

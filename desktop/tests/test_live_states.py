@@ -80,7 +80,10 @@ class LiveStateTests(unittest.TestCase):
         panel.bind_index(index)
         panel.candidate_panel.show()
         panel.search.setText("darkrai lv x")
-        self.app.processEvents()
+        deadline = __import__("time").time() + 2
+        while panel.alts.count() == 0 and __import__("time").time() < deadline:
+            self.app.processEvents()
+            __import__("time").sleep(0.02)
         self.assertTrue(panel.back_live.isVisible())
         self.assertIn("Darkrai", panel.alts.item(0).text())
         panel.pick_ranked(1)

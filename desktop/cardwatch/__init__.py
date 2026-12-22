@@ -1,3 +1,3 @@
 """CardWatch: live screen recognition and pricing for Pokémon TCG cards."""
 
-__version__ = "1.5.3"
+__version__ = "1.5.4"
