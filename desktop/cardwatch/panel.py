@@ -32,7 +32,6 @@ from .pricing import (
     PriceView,
     Quote,
     build_price_view,
-    default_variant,
 )
 from .thumbs import recall, remember
 
@@ -112,7 +111,7 @@ class CardImage(QWidget):
 
 def _market_label(card: CatalogCard) -> str:
     prices = card.prices or {}
-    for key in ("holofoil", "reverseHolofoil", "normal", "unlimitedHolofoil"):
+    for key in ("unlimitedHolofoil", "unlimited", "holofoil", "normal", "reverseHolofoil"):
         row = prices.get(key) or {}
         market = row.get("market") if isinstance(row, dict) else None
         if isinstance(market, (int, float)) and market > 0:
@@ -157,6 +156,7 @@ class PricePanel(QWidget):
     manual_card = Signal(object)
     unlock_clicked = Signal()
     add_clicked = Signal()
+    edition_changed = Signal(str)
     thumb_ready = Signal(str, object)
     search_ready = Signal(int, str, object)
 
@@ -174,6 +174,7 @@ class PricePanel(QWidget):
         self._confidence = 0.0
         self._signals = ""
         self._searching = False
+        self._edition = "unlimited"
         self.manual_locked = False
         self._placeholder = _placeholder_icon()
         self._thumb_jobs: set[str] = set()
@@ -356,7 +357,7 @@ class PricePanel(QWidget):
         if index >= 0:
             self.printing.setCurrentIndex(index)
         self.printing.blockSignals(False)
-        self._select_variant(default_variant(card.rarity, card.prices))
+        self._select_variant(self._edition)
         if match is not None:
             self._confidence = match.confidence
             self._status = match.status
@@ -479,12 +480,21 @@ class PricePanel(QWidget):
             return
         self.card = card
         self._collectr = None
-        self._select_variant(default_variant(card.rarity, card.prices))
+        self._select_variant(self._edition)
         self._render()
         self.manual_card.emit(card)
         self.needs_collectr.emit(card, self.grade.currentText())
 
+    def set_edition(self, edition: str) -> None:
+        keys = {key for key, _label in VARIANTS}
+        self._edition = edition if edition in keys else "unlimited"
+        self._select_variant(self._edition)
+
     def _variant_or_grade_changed(self) -> None:
+        chosen = self.variant_id()
+        if chosen and chosen != self._edition:
+            self._edition = chosen
+            self.edition_changed.emit(chosen)
         self._render()
         if self.card is not None:
             self.needs_collectr.emit(self.card, self.grade.currentText())

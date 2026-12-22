@@ -262,6 +262,8 @@ class MainWindow(QMainWindow):
         self.preview.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.preview.setStyleSheet("background:#101218;color:#c5c8d0;")
         self.panel = PricePanel()
+        self.panel.set_edition(str(self.config.get("edition") or "unlimited"))
+        self.panel.edition_changed.connect(self._save_edition)
         self.panel.bind_index(self.index)
         self.panel.manual_card.connect(self._manual_card)
         self.panel.unlock_clicked.connect(self._unlock)
@@ -779,6 +781,10 @@ class MainWindow(QMainWindow):
     def _open_collection(self) -> None:
         window = CollectionWindow(self._fx_rate, setting(self.config, "collection_api_origin"), self)
         window.exec()
+
+    def _save_edition(self, edition: str) -> None:
+        self.config["edition"] = edition or "unlimited"
+        save_config({"edition": self.config["edition"]})
 
     def _apply_price(self, card: CatalogCard) -> None:
         for stored in self.index.cards:

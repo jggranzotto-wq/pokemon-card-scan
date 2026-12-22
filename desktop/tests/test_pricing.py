@@ -160,9 +160,15 @@ class PricingTests(unittest.TestCase):
         self.assertEqual(updated, "2026-12-13")
         self.assertNotIn("cardmarket", prices)
 
-    def test_default_variant_follows_rarity(self):
-        self.assertEqual(default_variant("Rare Holo", {"holofoil": {"market": 3}}), "holo")
-        self.assertEqual(default_variant("Common", {"normal": {"market": 0.2}}), "standard")
+    def test_default_variant_is_unlimited(self):
+        self.assertEqual(default_variant("Rare Holo", {"holofoil": {"market": 3}}), "unlimited")
+        self.assertEqual(default_variant("1st Edition Holofoil", {"1stEditionHolofoil": {"market": 90}}), "unlimited")
+        picked = pick_variant_price(
+            {"1stEditionHolofoil": {"market": 90}, "unlimitedHolofoil": {"market": 12}},
+            "unlimited",
+        )
+        self.assertEqual(picked["market"], 12)
+        self.assertNotEqual(picked["key"], "1stEditionHolofoil")
 
     def test_collection_payload_uses_tracker_fields(self):
         payload = collection_payload(card(), "holo", "PSA 10")

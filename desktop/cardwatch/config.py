@@ -35,6 +35,7 @@ DEFAULTS = {
     "hotkey_watch": "F9",
     "hotkey_unlock": "F10",
     "catalog_languages": "en,ja,zh-tw,zh-cn",
+    "edition": "unlimited",
 }
 
 

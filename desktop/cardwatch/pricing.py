@@ -55,7 +55,7 @@ PREFERRED: dict[str, list[str]] = {
     "reverse holo": ["reverseHolofoil"],
     "holo": ["holofoil", "unlimitedHolofoil"],
     "shadowless": ["1stEditionHolofoil", "holofoil"],
-    "unlimited": ["unlimitedHolofoil", "unlimited", "normal"],
+    "unlimited": ["unlimitedHolofoil", "unlimited", "holofoil", "normal"],
     "standard": ["normal"],
     "unknown": ["holofoil", "reverseHolofoil", "1stEditionHolofoil", "unlimitedHolofoil", "normal"],
 }
@@ -167,21 +167,8 @@ def pick_variant_price(prices: dict | None, variant: str | None) -> dict | None:
 
 
 def default_variant(rarity: str | None, prices: dict | None) -> str:
-    text = (rarity or "").lower()
-    prices = prices or {}
-    if "reverse" in text and _positive(prices.get("reverseHolofoil")):
-        return "reverse holo"
-    if "1st" in text or "first" in text:
-        return "1st edition holo" if "holo" in text else "1st edition"
-    if "holo" in text and (_positive(prices.get("holofoil")) or _positive(prices.get("unlimitedHolofoil"))):
-        return "holo"
-    if _positive(prices.get("normal")):
-        return "standard"
-    if _positive(prices.get("holofoil")):
-        return "holo"
-    if _positive(prices.get("reverseHolofoil")):
-        return "reverse holo"
-    return "unknown"
+    """Scans price the Unlimited printing unless the user picks another edition."""
+    return "unlimited"
 
 
 def format_usd(amount: float | None) -> str:
