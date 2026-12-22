@@ -35,12 +35,13 @@ def _crash_log(text: str) -> None:
 def main() -> int:
     import multiprocessing
 
-    multiprocessing.freeze_support()
-    # A windowed exe has no console. Libraries that print must not see None.
+    # A windowed exe has no console. The worker child starts inside freeze_support,
+    # so stdout and stderr must be real files before that call.
     if sys.stdout is None:
         sys.stdout = _NullWriter()  # type: ignore[assignment]
     if sys.stderr is None:
         sys.stderr = _NullWriter()  # type: ignore[assignment]
+    multiprocessing.freeze_support()
     try:
         from cardwatch.dpi import enable_dpi_awareness
 

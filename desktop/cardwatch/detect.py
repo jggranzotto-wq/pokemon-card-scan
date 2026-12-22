@@ -329,7 +329,7 @@ def quad_stats(detection: Detection | None, frame: np.ndarray | None) -> str:
 
 def draw_detection(frame: np.ndarray, detection: Detection | None, color: tuple[int, int, int] = (80, 220, 140)) -> np.ndarray:
     preview = frame.copy()
-    if detection is None:
+    if detection is None or not hasattr(detection, "polygon"):
         return preview
     pts = detection.polygon.reshape(-1, 1, 2).astype(np.int32)
     cv2.polylines(preview, [pts], True, color, 3)

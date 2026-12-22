@@ -15,9 +15,25 @@ class RegionCapture:
         self._mss = mss.mss()
 
     def read(self) -> np.ndarray:
-        shot = self._mss.grab(self.box)
-        # mss is BGRA. Copy now — the next grab reuses the buffer.
-        return np.asarray(shot)[:, :, :3].copy()
+        import time
+
+        import mss
+
+        last_error: Exception | None = None
+        for _attempt in range(3):
+            try:
+                shot = self._mss.grab(self.box)
+                # mss is BGRA. Copy now — the next grab reuses the buffer.
+                return np.asarray(shot)[:, :, :3].copy()
+            except Exception as error:
+                last_error = error
+                try:
+                    self._mss.close()
+                except Exception:
+                    pass
+                time.sleep(0.2)
+                self._mss = mss.mss()
+        raise last_error or RuntimeError("screen capture failed")
 
     def close(self) -> None:
         self._mss.close()

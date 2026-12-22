@@ -23,7 +23,27 @@ def limit_threads() -> None:
     os.environ["MKL_NUM_THREADS"] = "2"
 
 
+def _attach_worker_stdio() -> None:
+    """A windowed worker has no console. Never leave stderr as None."""
+    import sys
+    from pathlib import Path
+
+    if sys.stdout is not None and sys.stderr is not None:
+        return
+    folder = Path(os.environ.get("APPDATA") or os.environ.get("TEMP") or ".") / "CardWatch"
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        handle = open(folder / "worker.log", "a", encoding="utf-8")
+    except OSError:
+        handle = open(os.devnull, "w", encoding="utf-8")
+    if sys.stdout is None:
+        sys.stdout = handle
+    if sys.stderr is None:
+        sys.stderr = handle
+
+
 def recognition_worker(commands: Queue, results: Queue) -> None:
+    _attach_worker_stdio()
     limit_threads()
     session = WatchSession()
     index = None
@@ -32,6 +52,9 @@ def recognition_worker(commands: Queue, results: Queue) -> None:
     running = False
     frozen = False
     force = False
+    replay: list[str] = []
+    replay_at = 0
+    scans = 0
     while True:
         try:
             command = commands.get(timeout=0.05)
@@ -58,9 +81,23 @@ def recognition_worker(commands: Queue, results: Queue) -> None:
             elif kind == "force":
                 force = True
                 frozen = False
-        if index is None or region is None or (not running and not force) or frozen:
+            elif kind == "replay":
+                from pathlib import Path
+
+                replay = [str(path) for path in sorted(Path(command[1]).glob("*.png"))]
+                running = True
+                frozen = False
+                if index is None and replay:
+                    import cv2 as _cv2
+                    from .cards import CardIndex, CatalogCard
+                    from .features import compute_features
+
+                    sample = _cv2.imread(replay[0])
+                    card = CatalogCard("soak-1", "Soak", "Soak", "soak", "1", "", "", 2026, "", "")
+                    index = CardIndex([card], [compute_features(sample)])
+        if index is None or (not replay and region is None) or (not running and not force) or frozen:
             continue
-        if capture is None:
+        if not replay and capture is None:
             try:
                 capture = RegionCapture(*region)
             except Exception as error:
@@ -69,40 +106,63 @@ def recognition_worker(commands: Queue, results: Queue) -> None:
                 continue
         started = time.perf_counter()
         try:
-            frame = capture.read()
-            match, event = session.push(frame, index, ocr=True, force=force)
-        except Exception as error:
-            _put_latest(results, ("error", str(error)))
-            force = False
-            continue
-        color = (80, 220, 140) if match.status == "matched" else (80, 180, 255)
-        preview = draw_detection(frame, match.detection, color)
-        ok, encoded = cv2.imencode(".jpg", preview, [int(cv2.IMWRITE_JPEG_QUALITY), 70])
-        top = [(item.card.id, round(item.distance, 3)) for item in (match.alternatives or [])[:3]]
-        log_line = (
-            f"scan {quad_stats(match.detection, frame)} sharp={sharpness(frame):.0f} "
-            f"ocr_crop={match.ocr_crop or '-'} ocr_name={match.ocr_name!r} "
-            f"ocr_number={match.ocr_number!r} status={match.status} conf={match.confidence:.2f} top={top}"
-        )
-        try:
-            from .captures import save_scan_crop
+            if replay:
+                import cv2 as _cv2
 
-            warp = None if match.detection is None else match.detection.warp
-            save_scan_crop(
-                frame,
-                warp,
-                {
-                    "ocr_name": match.ocr_name,
-                    "ocr_number": match.ocr_number,
-                    "status": match.status,
-                    "confidence": match.confidence,
-                    "card_id": None if match.best is None else match.best.card.id,
-                    "top": top,
-                },
+                frame = _cv2.imread(replay[replay_at % len(replay)])
+                replay_at += 1
+                if frame is None:
+                    raise RuntimeError("replay frame missing")
+            else:
+                frame = capture.read()
+            match, event = session.push(frame, index, ocr=True, force=force)
+            scans += 1
+            color = (80, 220, 140) if match.status == "matched" else (80, 180, 255)
+            preview = draw_detection(frame, match.detection, color)
+            ok, encoded = cv2.imencode(".jpg", preview, [int(cv2.IMWRITE_JPEG_QUALITY), 70])
+            top = [(item.card.id, round(item.distance, 3)) for item in (match.alternatives or [])[:3]]
+            log_line = (
+                f"scan {quad_stats(match.detection, frame)} sharp={sharpness(frame):.0f} "
+                f"ocr_crop={match.ocr_crop or '-'} ocr_name={match.ocr_name!r} "
+                f"ocr_number={match.ocr_number!r} status={match.status} conf={match.confidence:.2f} top={top}"
             )
-        except Exception:
-            pass
-        _put_latest(results, ("scan", match, event, encoded.tobytes() if ok else b"", log_line))
+            try:
+                from .captures import save_scan_crop
+
+                detection = match.detection if hasattr(match.detection, "warp") else None
+                warp = None if detection is None else detection.warp
+                save_scan_crop(
+                    frame,
+                    warp,
+                    {
+                        "ocr_name": match.ocr_name,
+                        "ocr_number": match.ocr_number,
+                        "status": match.status,
+                        "confidence": match.confidence,
+                        "card_id": None if match.best is None else match.best.card.id,
+                        "top": top,
+                    },
+                )
+            except Exception:
+                pass
+            _put_latest(results, ("scan", match, event, encoded.tobytes() if ok else b"", log_line))
+        except Exception as error:
+            try:
+                import traceback
+
+                traceback.print_exc()
+            except Exception:
+                pass
+            _put_latest(results, ("error", str(error)))
+            if capture is not None:
+                try:
+                    capture.close()
+                except Exception:
+                    pass
+                capture = None
+            force = False
+            time.sleep(0.2)
+            continue
         if force:
             force = False
             frozen = True

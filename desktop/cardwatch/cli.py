@@ -59,6 +59,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--self-check", action="store_true", help="Run the offline recognition check and exit.")
     parser.add_argument("--sync", action="store_true", help="Download catalog fingerprints and exit.")
     parser.add_argument("--sets", default="", help="Comma-separated pokemontcg.io set ids for --sync.")
+    parser.add_argument("--soak", type=int, default=0, help="Replay fixture frames through the worker for N seconds.")
     args = parser.parse_args(argv)
     from .dpi import enable_dpi_awareness
 
@@ -83,6 +84,10 @@ def main(argv: list[str] | None = None) -> int:
             exercise_ocr()
         _emit(f"CardWatch {__version__}")
         return 0
+    if args.soak:
+        from .soak import run_soak
+
+        return run_soak(args.soak)
     if args.self_check:
         from .selfcheck import run_self_check
 

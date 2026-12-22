@@ -43,6 +43,14 @@ jobs:
       - name: Smoke test CardWatch.exe
         shell: pwsh
         run: powershell -ExecutionPolicy Bypass -File desktop/smoke-exe.ps1 -Exe desktop\dist\CardWatch.exe
+      - name: Worker survives two minutes of fixture frames
+        shell: pwsh
+        run: |
+          $log = Join-Path $env:TEMP "CardWatch-soak.log"
+          $proc = Start-Process -FilePath desktop\dist\CardWatch.exe -ArgumentList "--soak","130" -Wait -PassThru
+          if ($null -eq $proc.ExitCode -or $proc.ExitCode -ne 0) {
+            throw "CardWatch.exe --soak failed with exit code $($proc.ExitCode)"
+          }
       - name: OCR works with Tesseract removed from PATH
         shell: pwsh
         run: |

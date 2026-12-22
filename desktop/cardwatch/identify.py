@@ -624,17 +624,17 @@ class WatchSession:
                 held_id = self.pending_id
                 if held_id and held_id in self.cards:
                     match = FrameMatch(
-                        match.status,
-                        match.confidence,
-                        Candidate(self.cards[held_id], self.distances.get(held_id, 0.3)),
-                        match.alternatives,
-                        match.ocr_number,
-                        match.ocr_name,
-                        match.detection,
-                        match.margin,
-                        match.signals,
-                        match.note,
-                        match.ocr_crop,
+                        status=match.status,
+                        confidence=match.confidence,
+                        best=Candidate(self.cards[held_id], self.distances.get(held_id, 0.3)),
+                        alternatives=match.alternatives,
+                        ocr_number=match.ocr_number,
+                        ocr_name=match.ocr_name,
+                        ocr_crop=match.ocr_crop,
+                        detection=match.detection,
+                        margin=match.margin,
+                        signals=match.signals,
+                        note=match.note,
                     )
                 if match.status == "matched" and match.best is not None:
                     self.held = match

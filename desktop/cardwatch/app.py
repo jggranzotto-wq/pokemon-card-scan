@@ -662,6 +662,10 @@ class MainWindow(QMainWindow):
             self.watch_button.setText("Stop watching")
         elif not self.frozen:
             self.watch_button.setText("Start watching")
+        if self.worker_process is not None and not self.worker_process.is_alive() and (self.running or self.force):
+            log.error("recognition worker died; restarting")
+            self.worker_process = None
+            self._ensure_thread()
         self._take_worker_result()
         with self._state_lock:
             preview = None if self._preview is None else self._preview

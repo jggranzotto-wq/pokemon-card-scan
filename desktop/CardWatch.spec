@@ -19,6 +19,9 @@ for package in ("PySide6", "cv2", "numpy", "mss", "pytesseract", "PIL", "onnxrun
     hidden += package_hidden
 
 datas.append(("tests/fixtures/ninetales_base_stream.png", "fixtures"))
+datas.append(("tests/fixtures/tauros_office_region.png", "fixtures"))
+datas.append(("tests/fixtures/mewtwo_gx_stream.png", "fixtures"))
+datas.append(("tests/fixtures/office_last_capture.png", "fixtures"))
 
 tess = os.environ.get("TESSERACT_DIR", r"C:\Program Files\Tesseract-OCR")
 if os.path.isdir(tess):
