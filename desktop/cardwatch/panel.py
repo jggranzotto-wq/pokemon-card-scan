@@ -489,7 +489,7 @@ class PricePanel(QWidget):
 
     def _search(self, text: str) -> None:
         query = text.strip()
-        self._searching = len(query) >= 2
+        self._searching = bool(query)
         self.back_live.setVisible(self._searching)
         if not self._searching:
             return
@@ -502,12 +502,17 @@ class PricePanel(QWidget):
         for card in self._index.search_text(query):
             shown.append(card)
             badge = {"en": "EN", "ja": "JP", "zh-tw": "CN", "zh-cn": "CN"}.get(getattr(card, "language", "en") or "en", "EN")
-            self._add_row(card, f"{badge} {card.name} · {card.set_name} · {card.printed_number}")
+            year = f" · {card.set_year}" if card.set_year else ""
+            price = _market_label(card)
+            tail = f" · {price}" if price else ""
+            self._add_row(card, f"{badge} {card.name} · {card.set_name} · {card.printed_number}{year}{tail}")
         if not shown:
             self.alts.addItem("No matches")
         self._request_many(shown)
 
     def _fill_alts(self, alternatives: list[Candidate]) -> None:
+        if self._searching:
+            return
         self.alts.clear()
         self._alt_cards = {}
         shown = []

@@ -50,6 +50,7 @@ class FrameMatch:
     alternatives: list[Candidate] = field(default_factory=list)
     ocr_number: str = ""
     ocr_name: str = ""
+    ocr_crop: str = ""
     detection: Detection | None = None
     margin: float = 0.0
     signals: str = ""
@@ -267,9 +268,26 @@ def identify_frame(frame, index: CardIndex, *, ocr: bool = False) -> FrameMatch:
     names = index.all_names() if ocr else []
     named = ""
     scene_read = OcrRead("", "", "", "", False)
+    ocr_crop = ""
     if ocr:
         scene_read = read_scene(frame)
         named = catalog_name_in_text(f"{scene_read.name_guess}\n{scene_read.text}", names) or ""
+        if named:
+            ocr_crop = "region"
+        else:
+            band = frame[: max(1, int(frame.shape[0] * 0.15))]
+            band_read = read_scene(band)
+            named = catalog_name_in_text(f"{band_read.name_guess}\n{band_read.text}", names) or ""
+            ocr_crop = "region-top"
+            if named:
+                scene_read = band_read
+            elif detections:
+                card_top = detections[0].warp[: max(1, int(detections[0].warp.shape[0] * 0.18))]
+                card_read = read_scene(card_top)
+                named = catalog_name_in_text(f"{card_read.name_guess}\n{card_read.text}", names) or ""
+                ocr_crop = "card-top"
+                if named:
+                    scene_read = card_read
     slab = parse_slab(scene_read.text) if ocr else None
     if slab and slab.name and not named:
         named = catalog_name_in_text(slab.name, names) or ""
@@ -293,6 +311,7 @@ def identify_frame(frame, index: CardIndex, *, ocr: bool = False) -> FrameMatch:
             current = rank_by_name(index, features, variant_name, read if read.number else scene_read, variant)
         else:
             current = match_features(index, features, None, variant)
+        current.ocr_crop = ocr_crop or ("quad" if variant_name else "")
         if winner is None or _better(current, winner):
             winner = current
         if current.ocr_name and current.status == "matched" and current.best and current.best.distance <= 0.45:
@@ -314,6 +333,12 @@ def identify_frame(frame, index: CardIndex, *, ocr: bool = False) -> FrameMatch:
     if winner.best is None and slab is not None:
         winner.note = slab.summary
         winner.ocr_name = slab.name or winner.ocr_name
+    winner.ocr_crop = winner.ocr_crop or ocr_crop
+    if named and winner.best is not None and winner.best.card.name.casefold() != named.casefold():
+        features = compute_features(winner.detection.warp) if winner.detection is not None else None
+        if features is not None:
+            winner = rank_by_name(index, features, named, scene_read, winner.detection)
+            winner.ocr_crop = ocr_crop
     return confirm_named_match(_rerank_embeddings(winner), index.all_names() if ocr else None)
 
 

@@ -90,21 +90,67 @@ class CardIndex:
             seen.setdefault(card.name.casefold(), card.name)
         return list(seen.values())
 
-    def search_text(self, text: str, limit: int = 20) -> list[CatalogCard]:
-        query = _fold_search(text)
-        if len(query) < 2:
+    def search_text(self, text: str, limit: int | None = None) -> list[CatalogCard]:
+        """Name search over the catalog. Exact names first, then prefix, then fuzzy."""
+        from difflib import SequenceMatcher
+
+        raw = (text or "").strip()
+        if not raw:
             return []
-        tokens = query.split()
-        hits = []
+        number = ""
+        total = ""
+        number_match = re.search(r"\b([A-Za-z]*\d+[A-Za-z]*)\s*/\s*(\d+)\b", raw)
+        if number_match:
+            number, total = number_match.group(1), number_match.group(2)
+            raw = (raw[: number_match.start()] + " " + raw[number_match.end() :]).strip()
+        else:
+            tail = re.search(r"\b(\d+[A-Za-z]?)\b", raw)
+            if tail and _fold_search(raw[: tail.start()]):
+                number = tail.group(1)
+                raw = (raw[: tail.start()] + " " + raw[tail.end() :]).strip()
+        tokens = _fold_search(raw).split()
+        if not tokens and not number:
+            return []
+        ranked: list[tuple[int, int, CatalogCard]] = []
         for card in self.cards:
-            hay = _fold_search(
-                f"{card.name} {card.english_name} {card.set_name} {card.number} {card.printed_number}"
-            )
-            if all(token in hay for token in tokens):
-                hits.append(card)
-            if len(hits) >= limit:
-                break
-        return hits
+            if number and not _number_keys(card.number) & _number_keys(number):
+                continue
+            if total and str(card.printed_total).lstrip("0") != str(int(total)):
+                continue
+            name = _fold_search(card.name)
+            english = _fold_search(card.english_name)
+            name_words = set(name.split()) | set(english.split())
+            name_tokens = [token for token in tokens if token in name_words or name.startswith(token)]
+            set_tokens = [token for token in tokens if token not in name_tokens]
+            if set_tokens and not all(_set_has(card, token) for token in set_tokens):
+                continue
+            query_name = " ".join(name_tokens) if name_tokens else ""
+            if not query_name and not set_tokens and not number:
+                continue
+            if not query_name:
+                rank = 0
+                year = int(card.set_year or 0)
+                ranked.append((rank, -year, card))
+                continue
+            if not query_name:
+                rank = 0
+            elif name == query_name or english == query_name:
+                rank = 0
+            elif name.startswith(query_name) or english.startswith(query_name):
+                rank = 1
+            elif query_name in name or query_name in english:
+                rank = 2
+            elif SequenceMatcher(None, query_name, name).ratio() >= 0.78:
+                rank = 2
+            else:
+                continue
+            year = int(card.set_year or 0)
+            ranked.append((rank, -year, card))
+        ranked.sort(key=lambda item: (item[0], item[1], item[2].set_name, item[2].number))
+        cards = [item[2] for item in ranked]
+        if limit is not None:
+            return cards[:limit]
+        return cards
 
     def components(self, features: Features) -> dict[str, np.ndarray]:
         art = hamming(self.art, features.art_dhash) / 256.0
@@ -171,6 +217,14 @@ def _stack_float(rows: list[np.ndarray], width: int) -> np.ndarray:
     if not rows:
         return np.zeros((0, width), dtype=np.float32)
     return np.stack([row.astype(np.float32).reshape(-1)[:width] for row in rows], axis=0)
+
+
+def _set_has(card: CatalogCard, token: str) -> bool:
+    hay = _fold_search(f"{card.set_name} {card.set_id}")
+    if token in hay.split() or token in hay:
+        return True
+    # "ex" is how people name the EX-era sets, whose ids start with ex.
+    return token == "ex" and (card.set_id.casefold().startswith("ex") or " ex " in f" {hay} ")
 
 
 def _fold_search(text: str) -> str:

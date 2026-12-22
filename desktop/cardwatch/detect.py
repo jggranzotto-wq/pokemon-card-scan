@@ -203,26 +203,65 @@ def detect_candidates(frame: np.ndarray, limit: int = 4) -> list[Detection]:
         h, w = small.shape[:2]
         full = np.array([[0, 0], [w - 1, 0], [w - 1, h - 1], [0, h - 1]], dtype=np.float32)
         contours.append((full, 0.55 if _aspect_score(w, h) else 0.2))
-    contours.sort(key=lambda item: item[1], reverse=True)
     searched = _search_windows(small)
     # Keep both kinds. A high window score must not hide a real card outline.
-    quads = _dedupe(contours[:3] + searched[:3])
+    quads = _dedupe(contours + searched)
+    border = outer_border_quad(small)
+    if border is not None:
+        quads.append((border, 1.0))
 
     detections: list[Detection] = []
-    for quad, score in quads[: max(limit, 1)]:
+    for quad, score in quads:
         full_quad = quad.reshape(4, 2).astype(np.float32) / scale
-        if not quad_fits_card(full_quad, frame.shape[1], frame.shape[0]):
+        outer = border is not None and np.allclose(quad, border)
+        if not quad_fits_card(full_quad, frame.shape[1], frame.shape[0], loose=outer):
             continue
         warp = warp_quad(frame, full_quad)
         if warp is None or not looks_like_card(warp):
             continue
         detections.append(Detection(warp=warp, polygon=full_quad, score=float(score)))
-        if len(detections) >= limit:
-            break
-    return detections
+    border_full = None if border is None else border.reshape(4, 2).astype(np.float32) / scale
+
+    def _rank(item: Detection) -> tuple:
+        is_border = border_full is not None and np.allclose(item.polygon, border_full, atol=1.5)
+        return (1 if is_border else 0, _quad_area(item.polygon))
+
+    detections.sort(key=_rank, reverse=True)
+    if detections and _quad_area(detections[0].polygon) >= 0.30 * frame.shape[0] * frame.shape[1]:
+        detections = [
+            item
+            for item in detections
+            if _quad_area(item.polygon) >= 0.30 * frame.shape[0] * frame.shape[1]
+        ]
+    return detections[: max(limit, 1)]
 
 
-def quad_fits_card(polygon: np.ndarray, frame_width: int, frame_height: int) -> bool:
+def _quad_area(polygon: np.ndarray) -> float:
+    pts = np.asarray(polygon, dtype=np.float32).reshape(4, 2)
+    width, height = cv2.minAreaRect(pts)[1]
+    return float(width * height)
+
+
+def outer_border_quad(bgr: np.ndarray) -> np.ndarray | None:
+    """The outer yellow or silver frame, which is larger than the art window."""
+    hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+    yellow = (hsv[:, :, 0] >= 14) & (hsv[:, :, 0] <= 40) & (hsv[:, :, 1] > 70) & (hsv[:, :, 2] > 80)
+    silver = (hsv[:, :, 1] < 45) & (hsv[:, :, 2] > 150)
+    # A pale stream background is not a silver card border. Prefer yellow when
+    # the yellow frame is actually present.
+    mask = yellow if int(yellow.sum()) > bgr.shape[0] * 2 else silver
+    rows = np.where(mask.sum(axis=1) > max(24, bgr.shape[1] * 0.18))[0]
+    cols = np.where(mask.sum(axis=0) > max(24, bgr.shape[0] * 0.18))[0]
+    if len(rows) < 2 or len(cols) < 2:
+        return None
+    top, bottom = int(rows[0]), int(rows[-1])
+    left, right = int(cols[0]), int(cols[-1])
+    if right - left < 40 or bottom - top < 56:
+        return None
+    return np.array([[left, top], [right, top], [right, bottom], [left, bottom]], dtype=np.float32)
+
+
+def quad_fits_card(polygon: np.ndarray, frame_width: int, frame_height: int, loose: bool = False) -> bool:
     """A card is about 0.716 wide. The whole selected region is not a card."""
     pts = np.asarray(polygon, dtype=np.float32).reshape(4, 2)
     rect = cv2.minAreaRect(pts)
@@ -230,8 +269,12 @@ def quad_fits_card(polygon: np.ndarray, frame_width: int, frame_height: int) -> 
     if width < 8 or height < 8:
         return False
     aspect = width / height
-    portrait = 0.68 <= aspect <= 0.76
-    landscape = 1.32 <= aspect <= 1.47
+    if loose:
+        portrait = 0.62 <= aspect <= 0.88
+        landscape = 1.20 <= aspect <= 1.60
+    else:
+        portrait = 0.68 <= aspect <= 0.76
+        landscape = 1.32 <= aspect <= 1.47
     if not portrait and not landscape:
         return False
     area = float(width * height) / max(1.0, float(frame_width * frame_height))

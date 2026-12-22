@@ -580,9 +580,10 @@ class MainWindow(QMainWindow):
                         for item in (match.alternatives or [])[:3]
                     ]
                     log.info(
-                        "scan %s sharp=%.0f ocr_name=%r ocr_number=%r status=%s conf=%.2f top=%s",
+                        "scan %s sharp=%.0f ocr_crop=%s ocr_name=%r ocr_number=%r status=%s conf=%.2f top=%s",
                         quad_stats(match.detection, frame),
                         sharpness(frame) if frame is not None else 0,
+                        match.ocr_crop or "-",
                         match.ocr_name,
                         match.ocr_number,
                         match.status,
@@ -653,6 +654,8 @@ class MainWindow(QMainWindow):
             self.panel.set_collectr(quote[1])
         if priced is not None:
             self._apply_price(priced)
+        if self.panel.search.text().strip():
+            return
         if self.manual.active:
             if (
                 match is not None
