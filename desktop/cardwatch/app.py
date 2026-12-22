@@ -40,12 +40,12 @@ from .collection_store import add_card as add_local_card
 from .collection_view import CollectionWindow
 from .config import catalog_path, data_dir, env_is_set, load_config, runtime_env, save_config, setting
 from .coords import current_monitors, describe_monitors, logical_rect_to_physical, region_on_a_monitor
-from .detect import draw_detection
+from .detect import draw_detection, quad_stats
 from .features import decode_image
 from .hotkeys import HotkeyBridge, start_windows_hotkeys
 from .http_util import get_bytes
 from .identify import FrameMatch, WatchSession, _name_agrees
-from .ocr import sharpness
+from .ocr import ocr_engine_status, sharpness
 from .manual_lock import ManualLock
 from .panel import PricePanel, _worth_showing
 from .pricing import fetch_usd_cad, quote_collectr
@@ -361,6 +361,14 @@ class MainWindow(QMainWindow):
             },
         )
 
+        ok, ocr_label = ocr_engine_status()
+        log.info(ocr_label)
+        from .embed import start_model_download
+
+        start_model_download()
+        if not ok:
+            self._notify(ocr_label, seconds=30)
+            self.catalog_label.setStyleSheet("color:#ff8d8d;")
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._poll)
         self.timer.start(100)
@@ -572,8 +580,8 @@ class MainWindow(QMainWindow):
                         for item in (match.alternatives or [])[:3]
                     ]
                     log.info(
-                        "scan quad=%s sharp=%.0f ocr_name=%r ocr_number=%r status=%s conf=%.2f top=%s",
-                        match.detection is not None,
+                        "scan %s sharp=%.0f ocr_name=%r ocr_number=%r status=%s conf=%.2f top=%s",
+                        quad_stats(match.detection, frame),
                         sharpness(frame) if frame is not None else 0,
                         match.ocr_name,
                         match.ocr_number,

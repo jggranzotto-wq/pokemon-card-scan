@@ -266,7 +266,33 @@ def identify_frame(frame, index: CardIndex, *, ocr: bool = False) -> FrameMatch:
     if winner.best is None and slab is not None:
         winner.note = slab.summary
         winner.ocr_name = slab.name or winner.ocr_name
-    return winner
+    return _rerank_embeddings(winner)
+
+
+def _rerank_embeddings(match: FrameMatch) -> FrameMatch:
+    """When the CLIP model is already on disk, re-score the short list by image embedding."""
+    if match.detection is None or not match.alternatives:
+        return match
+    from .embed import card_embedding, embed_bgr, model_path
+
+    if not model_path().is_file():
+        return match
+    query = embed_bgr(match.detection.warp)
+    if query is None:
+        return match
+    rescored: list[Candidate] = []
+    for candidate in match.alternatives:
+        vector = card_embedding(candidate.card.id, candidate.card.image_small or candidate.card.image_large)
+        if vector is None:
+            rescored.append(candidate)
+            continue
+        similarity = float(np.dot(query, vector))
+        rescored.append(Candidate(candidate.card, max(0.0, 1.0 - similarity)))
+    rescored.sort(key=lambda item: item.distance)
+    best = rescored[0]
+    match.alternatives = rescored[:8]
+    match.best = best
+    return match
 
 
 def _better(current: FrameMatch, winner: FrameMatch) -> bool:

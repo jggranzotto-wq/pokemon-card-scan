@@ -9,7 +9,7 @@ datas = []
 binaries = []
 hidden = []
 
-for package in ("PySide6", "cv2", "numpy", "mss", "pytesseract", "PIL"):
+for package in ("PySide6", "cv2", "numpy", "mss", "pytesseract", "PIL", "onnxruntime"):
     try:
         package_datas, package_binaries, package_hidden = collect_all(package)
     except Exception:
@@ -17,6 +17,8 @@ for package in ("PySide6", "cv2", "numpy", "mss", "pytesseract", "PIL"):
     datas += package_datas
     binaries += package_binaries
     hidden += package_hidden
+
+datas.append(("tests/fixtures/ninetales_base_stream.png", "fixtures"))
 
 tess = os.environ.get("TESSERACT_DIR", r"C:\Program Files\Tesseract-OCR")
 if os.path.isdir(tess):
@@ -49,6 +51,7 @@ a = Analysis(
         "cardwatch.coords",
         "cardwatch.dpi",
         "cardwatch.detect",
+        "cardwatch.embed",
         "cardwatch.features",
         "cardwatch.hotkeys",
         "cardwatch.http_util",

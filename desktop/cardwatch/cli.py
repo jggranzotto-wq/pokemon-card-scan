@@ -21,6 +21,7 @@ def import_all() -> None:
     import cardwatch.config  # noqa: F401
     import cardwatch.coords  # noqa: F401
     import cardwatch.detect  # noqa: F401
+    import cardwatch.embed  # noqa: F401
     import cardwatch.dpi  # noqa: F401
     import cardwatch.features  # noqa: F401
     import cardwatch.hotkeys  # noqa: F401
@@ -77,6 +78,9 @@ def main(argv: list[str] | None = None) -> int:
             exercise_thumb_cache()
             exercise_manual_lock()
             exercise_coords()
+            from .ocr import exercise_ocr
+
+            exercise_ocr()
         _emit(f"CardWatch {__version__}")
         return 0
     if args.self_check:

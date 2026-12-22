@@ -48,6 +48,23 @@ class OcrRead:
     set_code: str = ""
 
 
+def ocr_engine_status() -> tuple[bool, str]:
+    """Return whether OCR can run, and a short engine label for the log."""
+    command = tesseract_command()
+    if not command:
+        return False, "ocr engine=none missing tesseract"
+    try:
+        import pytesseract
+
+        pytesseract.pytesseract.tesseract_cmd = command
+        langs = pytesseract.get_languages(config="")
+    except Exception as exc:
+        return False, f"ocr engine=tesseract failed ({exc})"
+    if "eng" not in langs:
+        return False, "ocr engine=tesseract missing eng"
+    return True, "ocr engine=tesseract ok"
+
+
 def tesseract_command() -> str | None:
     override = os.environ.get("TESSERACT_CMD", "").strip()
     candidates = [
@@ -153,6 +170,30 @@ def read_scene(bgr: np.ndarray) -> OcrRead:
     except Exception:
         return OcrRead("", "", "", "", False)
     return _pack_ocr(text, text)
+
+
+def exercise_ocr() -> None:
+    """The packaged self-test must read the name with no system Tesseract on PATH."""
+    ok, label = ocr_engine_status()
+    if not ok:
+        raise RuntimeError(label)
+    import cv2
+
+    here = os.path.dirname(os.path.abspath(__file__))
+    candidates = [
+        os.path.join(here, "..", "tests", "fixtures", "ninetales_base_stream.png"),
+        os.path.join(getattr(__import__("sys"), "_MEIPASS", ""), "fixtures", "ninetales_base_stream.png"),
+    ]
+    frame = None
+    for path in candidates:
+        if path and os.path.isfile(path):
+            frame = cv2.imread(path)
+            break
+    if frame is None:
+        raise RuntimeError("ocr fixture missing")
+    text = read_scene(frame).text
+    if "ninetales" not in text.casefold() and catalog_name_in_text(text, ["Ninetales"]) != "Ninetales":
+        raise RuntimeError(f"ocr did not read Ninetales: {text[:180]!r}")
 
 
 def sharpness(bgr: np.ndarray) -> float:

@@ -212,12 +212,49 @@ def detect_candidates(frame: np.ndarray, limit: int = 4) -> list[Detection]:
     for quad, score in quads[: max(limit, 1)]:
         full_quad = quad.reshape(4, 2).astype(np.float32) / scale
         warp = warp_quad(frame, full_quad)
-        if warp is None:
+        if warp is None or not looks_like_card(warp):
             continue
         detections.append(Detection(warp=warp, polygon=full_quad, score=float(score)))
         if len(detections) >= limit:
             break
     return detections
+
+
+def looks_like_card(warp: np.ndarray) -> bool:
+    """Reject a hand or a playmat patch that only happened to be rectangular."""
+    if warp is None or warp.size == 0:
+        return False
+    height, width = warp.shape[:2]
+    aspect = width / max(height, 1)
+    if aspect < 0.64 or aspect > 0.80:
+        return False
+    hsv = cv2.cvtColor(warp, cv2.COLOR_BGR2HSV)
+    margin = max(4, int(min(height, width) * 0.07))
+    rim = np.zeros((height, width), dtype=bool)
+    rim[:margin, :] = True
+    rim[-margin:, :] = True
+    rim[:, :margin] = True
+    rim[:, -margin:] = True
+    yellow = (hsv[:, :, 0] >= 14) & (hsv[:, :, 0] <= 42) & (hsv[:, :, 1] > 50) & (hsv[:, :, 2] > 70)
+    silver = (hsv[:, :, 1] < 55) & (hsv[:, :, 2] > 130)
+    border = float(((yellow | silver) & rim).sum()) / max(1, int(rim.sum()))
+    ycrcb = cv2.cvtColor(warp, cv2.COLOR_BGR2YCrCb)
+    skin = (ycrcb[:, :, 1] > 133) & (ycrcb[:, :, 1] < 180) & (ycrcb[:, :, 2] > 80) & (ycrcb[:, :, 2] < 135)
+    skin_fraction = float(skin.mean())
+    if skin_fraction > 0.55 and border < 0.16:
+        return False
+    return border >= 0.12
+
+
+def quad_stats(detection: Detection | None, frame: np.ndarray | None) -> str:
+    if detection is None or frame is None:
+        return "quad=False"
+    pts = detection.polygon.reshape(4, 2)
+    width = float(np.linalg.norm(pts[1] - pts[0]))
+    height = float(np.linalg.norm(pts[3] - pts[0]))
+    aspect = width / max(height, 1.0)
+    area = (width * height) / max(1.0, float(frame.shape[0] * frame.shape[1]))
+    return f"quad=True aspect={aspect:.3f} area={area:.3f}"
 
 
 def draw_detection(frame: np.ndarray, detection: Detection | None, color: tuple[int, int, int] = (80, 220, 140)) -> np.ndarray:

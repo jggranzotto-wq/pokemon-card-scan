@@ -43,6 +43,12 @@ jobs:
       - name: Smoke test CardWatch.exe
         shell: pwsh
         run: powershell -ExecutionPolicy Bypass -File desktop/smoke-exe.ps1 -Exe desktop\dist\CardWatch.exe
+      - name: OCR works with Tesseract removed from PATH
+        shell: pwsh
+        run: |
+          $env:PATH = (($env:PATH -split ';') | Where-Object { $_ -and ($_ -notmatch 'Tesseract') }) -join ';'
+          $env:TESSERACT_CMD = ''
+          powershell -ExecutionPolicy Bypass -File desktop/smoke-exe.ps1 -Exe desktop\dist\CardWatch.exe
       - uses: actions/upload-artifact@v4
         with:
           name: CardWatch-windows
