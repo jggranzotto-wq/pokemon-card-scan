@@ -160,16 +160,29 @@ def catalog_name_in_text(text: str, names: list[str]) -> str | None:
     chunks = words + [words[i] + words[i + 1] for i in range(len(words) - 1)]
     fuzzy = None
     fuzzy_len = 0
+    fuzzy_score = 0.0
+    scored: list[tuple[float, str]] = []
     for name in names:
         target = _fold_card_name(name)
         if len(target) < 5:
             continue
+        best_here = 0.0
         for chunk in chunks:
             if len(chunk) < 5:
                 continue
-            if SequenceMatcher(None, chunk, target).ratio() >= 0.84 and len(target) > fuzzy_len:
-                fuzzy = name
-                fuzzy_len = len(target)
+            best_here = max(best_here, SequenceMatcher(None, chunk, target).ratio())
+        if best_here >= 0.74:
+            scored.append((best_here, name))
+        if best_here >= 0.84 and len(target) > fuzzy_len:
+            fuzzy = name
+            fuzzy_len = len(target)
+            fuzzy_score = best_here
+    if fuzzy is None and scored:
+        scored.sort(reverse=True)
+        lead = scored[0][0] - (scored[1][0] if len(scored) > 1 else 0.0)
+        if lead >= 0.12:
+            fuzzy = scored[0][1]
+            fuzzy_len = len(_fold_card_name(fuzzy))
     if fuzzy and (best is None or len(_fold_card_name(fuzzy)) > len(_fold_card_name(best))):
         suffix = _fold_card_name(fuzzy)
         base = _fold_card_name(best or "")
