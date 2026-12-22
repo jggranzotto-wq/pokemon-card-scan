@@ -63,7 +63,11 @@ def _load():
             return None
         import onnxruntime as ort
 
-        _session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+        try:
+            _session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+        except Exception:
+            log.exception("clip model failed to load")
+            return None
         return _session
 
 

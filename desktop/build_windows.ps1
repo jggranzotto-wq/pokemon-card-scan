@@ -17,7 +17,9 @@ if (Test-Path "$tess\tesseract.exe") {
 
 $env:QT_QPA_PLATFORM = "offscreen"
 python -m unittest discover -s tests -v
+if ($LASTEXITCODE -ne 0) { throw "desktop tests failed" }
 python -m cardwatch --self-check
+if ($LASTEXITCODE -ne 0) { throw "self-check failed" }
 pyinstaller --noconfirm --clean CardWatch.spec
 & "$PSScriptRoot\smoke-exe.ps1" -Exe "$PSScriptRoot\dist\CardWatch.exe"
 Write-Host "Built $PSScriptRoot\dist\CardWatch.exe"
