@@ -31,6 +31,10 @@ DEFAULTS = {
     "window": None,
     "splitter": None,
     "save_last_capture": True,
+    "hotkey_scan": "F8",
+    "hotkey_watch": "F9",
+    "hotkey_unlock": "F10",
+    "catalog_languages": "en,ja,zh-tw,zh-cn",
 }
 
 

@@ -156,13 +156,13 @@ def pick_variant_price(prices: dict | None, variant: str | None) -> dict | None:
         market = _positive(prices.get(key))
         if market is not None:
             row = prices[key]
-            return {"key": key, "market": market, "low": row.get("low"), "mid": row.get("mid"), "high": row.get("high")}
+            return {"key": key, "market": market, "low": row.get("low"), "mid": row.get("mid"), "high": row.get("high"), "currency": row.get("currency") or "USD"}
     if normalized != "unknown":
         return None
     for key, row in prices.items():
         market = _positive(row if isinstance(row, dict) else None)
         if market is not None and isinstance(row, dict):
-            return {"key": key, "market": market, "low": row.get("low"), "mid": row.get("mid"), "high": row.get("high")}
+            return {"key": key, "market": market, "low": row.get("low"), "mid": row.get("mid"), "high": row.get("high"), "currency": row.get("currency") or "USD"}
     return None
 
 
@@ -208,6 +208,14 @@ def raw_tcg_quote(prices: dict | None, variant: str, price_source: str, updated:
             f"TCGPlayer market · {variant_label(variant)}",
             NO_TCGPLAYER,
             "The free catalog has no market price for this printing. Nothing was invented.",
+            None,
+        )
+    if str(picked.get("currency") or "USD").upper() == "EUR":
+        amount = picked["market"]
+        return (
+            "Cardmarket",
+            f"€{amount:,.2f} EUR",
+            f"TCGdex Cardmarket price in euros. Not converted to USD. Dated {updated}." if updated else "TCGdex Cardmarket price in euros. Not converted to USD.",
             None,
         )
     title = f"TCGPlayer market · {printing_label(picked['key'])}"
@@ -334,6 +342,20 @@ def prices_from_tcgdex(body: object) -> tuple[dict, str]:
                 "high": float(row["highPrice"]) if isinstance(row.get("highPrice"), (int, float)) else None,
             }
     return prices, updated
+
+
+def cardmarket_prices(body: object) -> tuple[dict, str]:
+    """Cardmarket EUR from TCGdex. This is not converted into US dollars."""
+    if not isinstance(body, dict):
+        return {}, ""
+    market = (body.get("pricing") or {}).get("cardmarket") or {}
+    if not isinstance(market, dict):
+        return {}, ""
+    amount = market.get("trend") or market.get("avg") or market.get("trend-holo") or market.get("avg-holo")
+    if not isinstance(amount, (int, float)) or not amount > 0:
+        return {}, ""
+    updated = str(market.get("updated") or "")[:10]
+    return {"holofoil": {"market": float(amount), "currency": "EUR"}}, updated
 
 
 def _as_record(value: object) -> dict | None:

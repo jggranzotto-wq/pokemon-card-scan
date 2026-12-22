@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from dataclasses import dataclass, field
 
@@ -33,6 +34,8 @@ class CatalogCard:
     image_small: str
     image_large: str
     dex_id: str = ""
+    language: str = "en"
+    english_name: str = ""
     prices: dict = field(default_factory=dict)
     price_updated: str = ""
     price_source: str = ""
@@ -59,7 +62,9 @@ class CardIndex:
         self._by_name: dict[str, list[int]] = {}
         self._by_number: dict[str, list[int]] = {}
         for row, card in enumerate(cards):
-            self._by_name.setdefault(card.name.casefold(), []).append(row)
+            for label in (card.name, card.english_name):
+                if label:
+                    self._by_name.setdefault(label.casefold(), []).append(row)
             for key in _number_keys(card.number):
                 self._by_number.setdefault(key, []).append(row)
 
@@ -86,13 +91,16 @@ class CardIndex:
         return list(seen.values())
 
     def search_text(self, text: str, limit: int = 20) -> list[CatalogCard]:
-        query = text.strip().casefold()
+        query = _fold_search(text)
         if len(query) < 2:
             return []
+        tokens = query.split()
         hits = []
         for card in self.cards:
-            hay = f"{card.name} {card.set_name} {card.number}".casefold()
-            if query in hay:
+            hay = _fold_search(
+                f"{card.name} {card.english_name} {card.set_name} {card.number} {card.printed_number}"
+            )
+            if all(token in hay for token in tokens):
                 hits.append(card)
             if len(hits) >= limit:
                 break
@@ -165,6 +173,13 @@ def _stack_float(rows: list[np.ndarray], width: int) -> np.ndarray:
     return np.stack([row.astype(np.float32).reshape(-1)[:width] for row in rows], axis=0)
 
 
+def _fold_search(text: str) -> str:
+    folded = (text or "").casefold().replace(".", " ")
+    folded = folded.replace("lv.x", "lv x").replace("lvx", "lv x")
+    folded = re.sub(r"[^a-z0-9\u3040-\u30ff\u4e00-\u9fff]+", " ", folded)
+    return " ".join(folded.split())
+
+
 def _number_keys(value: str) -> set[str]:
     raw = (value or "").strip().upper().replace(" ", "")
     if not raw:
@@ -214,6 +229,11 @@ def open_db(path: str) -> sqlite3.Connection:
         """
     )
     connection.execute("CREATE INDEX IF NOT EXISTS idx_cards_name ON cards(name)")
+    existing = {row[1] for row in connection.execute("PRAGMA table_info(cards)")}
+    if "language" not in existing:
+        connection.execute("ALTER TABLE cards ADD COLUMN language TEXT NOT NULL DEFAULT 'en'")
+    if "english_name" not in existing:
+        connection.execute("ALTER TABLE cards ADD COLUMN english_name TEXT NOT NULL DEFAULT ''")
     connection.execute(
         """
         CREATE TABLE IF NOT EXISTS sets (
@@ -277,6 +297,8 @@ def load_index(path: str) -> CardIndex:
                 image_small=row["image_small"] or "",
                 image_large=row["image_large"] or "",
                 dex_id=row["dex_id"] or "",
+                language=row["language"] if "language" in row.keys() else "en",
+                english_name=row["english_name"] if "english_name" in row.keys() else "",
                 prices=prices,
                 price_updated=row["price_updated"] or "",
                 price_source=row["price_source"] or "",

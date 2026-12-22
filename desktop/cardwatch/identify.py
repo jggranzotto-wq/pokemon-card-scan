@@ -15,6 +15,7 @@ import numpy as np
 from .cards import CardIndex, CatalogCard
 from .detect import Detection, detect_candidates, inset_polygon, warp_quad
 from .features import compute_features
+from .slab import parse_slab
 from .ocr import (
     SET_CODES,
     OcrRead,
@@ -50,6 +51,7 @@ class FrameMatch:
     detection: Detection | None = None
     margin: float = 0.0
     signals: str = ""
+    note: str = ""
 
 
 def _confidence(best: float, margin: float) -> float:
@@ -217,6 +219,9 @@ def identify_frame(frame, index: CardIndex, *, ocr: bool = False) -> FrameMatch:
     if ocr:
         scene_read = read_scene(frame)
         named = catalog_name_in_text(f"{scene_read.name_guess}\n{scene_read.text}", names) or ""
+    slab = parse_slab(scene_read.text) if ocr else None
+    if slab and slab.name and not named:
+        named = catalog_name_in_text(slab.name, names) or ""
     winner: FrameMatch | None = None
     ocr_calls = 0
     variants: list[Detection] = []
@@ -255,6 +260,9 @@ def identify_frame(frame, index: CardIndex, *, ocr: bool = False) -> FrameMatch:
             refined = rank_by_name(index, compute_features(winner.detection.warp), winner.ocr_name, strip, winner.detection)
             if refined.best is not None:
                 winner = refined
+    if winner.best is None and slab is not None:
+        winner.note = slab.summary
+        winner.ocr_name = slab.name or winner.ocr_name
     return winner
 
 
@@ -331,12 +339,13 @@ class WatchSession:
 
     def consider(self, match: FrameMatch, *, sharpness: float = 100.0, force: bool = False) -> tuple[FrameMatch, str]:
         self.history.append(match)
-        if match.best is None or match.detection is None and match.best is None:
-            self.misses += 1 if sharpness >= self.BLUR_SKIP else 0.5
-            if self.misses >= self.MISS_RESET:
-                self.reset()
-                return match, "hold"
-            return self._stable(match, "hold"), "hold"
+        if match.best is None:
+            # The card left, or nothing readable is in the region. Drop the auto lock
+            # immediately so the previous price cannot stay on screen.
+            self.locked_id = None
+            self.locked_confidence = 0.0
+            self.misses += 1
+            return match, "hold"
         if not self._same_card(match):
             self.scores.clear()
             self.locked_id = None

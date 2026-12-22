@@ -348,9 +348,35 @@ def _tcgdex_by_name(card: CatalogCard) -> bool:
     return False
 
 
+def _apply_localized_price(card: CatalogCard, body: object) -> bool:
+    prices, updated = prices_from_tcgdex(body)
+    source = "tcgdex"
+    if not prices:
+        from .pricing import cardmarket_prices
+
+        prices, updated = cardmarket_prices(body)
+        source = "tcgdex-cardmarket"
+    if not prices:
+        return False
+    card.prices = prices
+    card.price_updated = updated
+    card.price_source = source
+    return True
+
+
 def refresh_card_price(card: CatalogCard, api_key: str = "") -> CatalogCard:
     """Fill a missing price from pokemontcg.io, then from TCGdex. Keeps a real snapshot only."""
     if card.prices:
+        return card
+    language = getattr(card, "language", "") or "en"
+    if language not in {"", "en"}:
+        # A Japanese or Chinese card never borrows an English printing's price.
+        local_id = card.dex_id or card.id.split(":", 1)[-1]
+        try:
+            body = get_json(f"https://api.tcgdex.net/v2/{language}/cards/{quote(local_id, safe='.-')}", attempts=2, timeout=12)
+        except Exception:
+            body = None
+        _apply_localized_price(card, body)
         return card
     headers = _headers(api_key)
     try:
@@ -665,3 +691,78 @@ def sync_catalog(
         "skipped": skipped,
         "errors": errored,
     }
+
+
+def sync_tcgdex_languages(
+    db_path: str,
+    languages: list[str],
+    *,
+    progress: Progress | None = None,
+    cancel: threading.Event | None = None,
+) -> dict[str, dict[str, int]]:
+    """Add Japanese and Chinese sets from TCGdex. One failed set does not stop the rest."""
+    connection = open_db(db_path)
+    finished = _finished_set_ids(connection)
+    counts: dict[str, dict[str, int]] = {}
+    for lang in languages:
+        if lang in {"", "en"}:
+            continue
+        added_sets = 0
+        added_cards = 0
+        failed = 0
+        try:
+            listing = get_json(f"https://api.tcgdex.net/v2/{lang}/sets", attempts=2, timeout=30)
+        except Exception as exc:
+            log.warning("language %s set list failed: %s", lang, exc)
+            counts[lang] = {"sets": 0, "cards": 0, "errors": 1}
+            continue
+        if not isinstance(listing, list):
+            counts[lang] = {"sets": 0, "cards": 0, "errors": 1}
+            continue
+        for index, meta in enumerate(listing, start=1):
+            if cancel is not None and cancel.is_set():
+                break
+            set_id = str(meta.get("id") or "")
+            stored_id = f"{lang}:{set_id}"
+            if not set_id or stored_id in finished:
+                continue
+            name = str(meta.get("name") or set_id)
+            if progress:
+                progress(index, len(listing), f"{lang} · {name}")
+            try:
+                body = get_json(
+                    f"https://api.tcgdex.net/v2/{lang}/sets/{quote(set_id, safe='.-')}",
+                    attempts=2,
+                    timeout=20,
+                )
+                rows = _rows_from_dex_set({"id": set_id, "name": name, "releaseDate": meta.get("releaseDate") or ""}, body)
+            except Exception as exc:
+                _remember_skip(connection, {"id": stored_id, "name": name}, "tcgdex", f"error: {exc}")
+                failed += 1
+                continue
+            saved = 0
+            for raw in rows:
+                if not raw.get("id") or not raw.get("name"):
+                    continue
+                raw = dict(raw)
+                raw["id"] = f"{lang}:{raw['id']}"
+                card = card_from_ptcg(raw)
+                card.language = lang
+                upsert_listing(connection, card)
+                connection.execute(
+                    "UPDATE cards SET language=?, english_name=? WHERE id=?",
+                    (lang, card.english_name or "", card.id),
+                )
+                saved += 1
+            if saved:
+                mark_set(connection, set_id=stored_id, name=name, status="listed", source="tcgdex", card_count=saved, note=lang, prices_checked=0)
+                connection.commit()
+                added_sets += 1
+                added_cards += saved
+                finished.add(stored_id)
+            else:
+                _remember_skip(connection, {"id": stored_id, "name": name}, "tcgdex", "no cards")
+        counts[lang] = {"sets": added_sets, "cards": added_cards, "errors": failed}
+        log.info("language %s listed %s sets, %s cards, %s errors", lang, added_sets, added_cards, failed)
+    connection.close()
+    return counts

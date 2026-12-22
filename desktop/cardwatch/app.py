@@ -34,8 +34,10 @@ from PySide6.QtWidgets import (
 from . import __version__
 from .capture import RegionCapture, list_windows
 from .cards import CardIndex, CatalogCard, load_index
-from .catalog import refresh_card_price, sync_catalog
+from .catalog import refresh_card_price, sync_catalog, sync_tcgdex_languages
 from .collection_client import add_to_collection
+from .collection_store import add_card as add_local_card
+from .collection_view import CollectionWindow
 from .config import catalog_path, data_dir, env_is_set, load_config, runtime_env, save_config, setting
 from .coords import current_monitors, describe_monitors, logical_rect_to_physical, region_on_a_monitor
 from .detect import draw_detection
@@ -44,7 +46,7 @@ from .hotkeys import HotkeyBridge, start_windows_hotkeys
 from .http_util import get_bytes
 from .identify import FrameMatch, WatchSession, _name_agrees
 from .manual_lock import ManualLock
-from .panel import PricePanel
+from .panel import PricePanel, _worth_showing
 from .pricing import fetch_usd_cad, quote_collectr
 
 log = logging.getLogger("cardwatch")
@@ -157,6 +159,15 @@ class SettingsDialog(QDialog):
             form.addRow(label, edit)
         self.save_capture = QCheckBox("Save last capture to last_capture.png")
         self.save_capture.setChecked(bool(config.get("save_last_capture", True)))
+        for key, label, default in (
+            ("hotkey_scan", "Scan key", "F8"),
+            ("hotkey_watch", "Watch key", "F9"),
+            ("hotkey_unlock", "Unlock key", "F10"),
+        ):
+            edit = QLineEdit(str(config.get(key) or default))
+            edit.setPlaceholderText("Example: Ctrl+Shift+F10. Restart to apply the global key.")
+            self.fields[key] = edit
+            form.addRow(label, edit)
         form.addRow(self.save_capture)
         form.addRow(QLabel("Keys stay in your user config or environment. They are not written into the app."))
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
@@ -269,6 +280,8 @@ class MainWindow(QMainWindow):
         self.recent_button.clicked.connect(self._sync_recent)
         self.settings_button = QPushButton("Settings")
         self.settings_button.clicked.connect(self._settings)
+        self.collection_button = QPushButton("Collection")
+        self.collection_button.clicked.connect(self._open_collection)
 
         for button in (
             self.region_button,
@@ -279,6 +292,7 @@ class MainWindow(QMainWindow):
             self.catalog_button,
             self.recent_button,
             self.settings_button,
+            self.collection_button,
         ):
             button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         bar = QVBoxLayout()
@@ -287,8 +301,9 @@ class MainWindow(QMainWindow):
         bottom_row = QHBoxLayout()
         for button in (self.region_button, self.window_button, self.watch_button, self.freeze_button):
             top_row.addWidget(button)
-        for button in (self.resume_button, self.catalog_button, self.recent_button, self.settings_button):
+        for button in (self.resume_button, self.catalog_button, self.collection_button, self.settings_button):
             bottom_row.addWidget(button)
+        bottom_row.addWidget(self.recent_button)
         bar.addLayout(top_row)
         bar.addLayout(bottom_row)
         self.quick = QLabel("F8 freeze/scan · F9 watch · F10 unlock. Global on Windows.")
@@ -323,16 +338,27 @@ class MainWindow(QMainWindow):
             "QSplitter::handle{background:#2a2e3a;}"
         )
 
-        QShortcut(QKeySequence("F8"), self, self._force)
-        QShortcut(QKeySequence("F9"), self, self._toggle)
-        QShortcut(QKeySequence("F10"), self, self._unlock)
+        QShortcut(QKeySequence(str(self.config.get("hotkey_scan") or "F8")), self, self._force)
+        QShortcut(QKeySequence(str(self.config.get("hotkey_watch") or "F9")), self, self._toggle)
+        QShortcut(QKeySequence(str(self.config.get("hotkey_unlock") or "F10")), self, self._unlock)
+        QShortcut(QKeySequence("Ctrl+Shift+F8"), self, self._force)
+        QShortcut(QKeySequence("Ctrl+Shift+F9"), self, self._toggle)
+        QShortcut(QKeySequence("Ctrl+Shift+F10"), self, self._unlock)
         for rank in range(1, 10):
             QShortcut(QKeySequence(str(rank)), self, lambda rank=rank: self._pick_rank(rank))
         bridge = HotkeyBridge(self)
         bridge.force_scan.connect(self._force)
         bridge.toggle_watch.connect(self._toggle)
         bridge.unlock.connect(self._unlock)
-        start_windows_hotkeys(bridge)
+        bridge.report.connect(self._hotkey_report)
+        start_windows_hotkeys(
+            bridge,
+            {
+                "scan": str(self.config.get("hotkey_scan") or "F8"),
+                "watch": str(self.config.get("hotkey_watch") or "F9"),
+                "unlock": str(self.config.get("hotkey_unlock") or "F10"),
+            },
+        )
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._poll)
@@ -455,6 +481,7 @@ class MainWindow(QMainWindow):
             self._apply_region(left, top, width, height, source="window")
 
     def _toggle(self) -> None:
+        log.info("hotkey watch toggle")
         if self.running:
             self.running = False
             self.watch_button.setText("Start watching")
@@ -470,7 +497,14 @@ class MainWindow(QMainWindow):
         self.watch_button.setText("Stop watching")
         self._ensure_thread()
 
+    def _hotkey_report(self, text: str) -> None:
+        log.info("hotkeys %s", text)
+        self.quick.setText(text)
+        if "failed" in text:
+            self._notify(text, seconds=20)
+
     def _force(self) -> None:
+        log.info("hotkey scan")
         if self._region is None:
             QMessageBox.information(self, "Region", "Select the video region or a window first.")
             return
@@ -603,14 +637,17 @@ class MainWindow(QMainWindow):
                 and self.panel.card is not None
                 and not _name_agrees(match.ocr_name, self.panel.card.name)
             ):
-                self.manual.unlock()
-                self.user_override = False
-                self.panel.set_manual_lock(False)
+                self._unlock()
             else:
                 if match is not None:
                     self.panel.update_live(match)
                 return
-        if match is None or match.best is None:
+        if match is not None and match.note and not _worth_showing(match):
+            self.session.locked_id = None
+            self.panel.show_reading(match.note)
+            return
+        if match is None or not _worth_showing(match):
+            self.session.locked_id = None
             if match is not None:
                 self.panel.update_live(match)
             return
@@ -664,10 +701,16 @@ class MainWindow(QMainWindow):
         self.panel.pick_ranked(number)
 
     def _unlock(self) -> None:
+        log.info("unlock: release pin and clear the result")
         self.manual.unlock()
         self.user_override = False
-        self.panel.set_manual_lock(False)
-        self._notify("Automatic detection resumed.")
+        self.session.reset()
+        self.panel.go_live()
+        self._notify("Live. Looking for a card.")
+
+    def _open_collection(self) -> None:
+        window = CollectionWindow(self._fx_rate, setting(self.config, "collection_api_origin"), self)
+        window.exec()
 
     def _apply_price(self, card: CatalogCard) -> None:
         for stored in self.index.cards:
@@ -749,19 +792,25 @@ class MainWindow(QMainWindow):
     def _add_to_collection(self) -> None:
         card = self.panel.card
         if card is None:
+            self._notify("No card to add. The collection on this PC was not changed.")
+            log.info("collection save skipped: no card")
             return
-        origin = setting(self.config, "collection_api_origin")
-        password = setting(self.config, "collection_password")
         variant = self.panel.variant_id()
         grade = self.panel.grade_text()
+        _row_id, message = add_local_card(card, variant, grade)
+        self._notify(message)
+        log.info("collection local save: %s", message)
+        origin = setting(self.config, "collection_api_origin")
+        password = setting(self.config, "collection_password")
+        if not origin.strip() and not password.strip():
+            return
 
         def work() -> None:
-            ok, message = add_to_collection(origin, password, card, variant, grade)
-            self._notify(message)
-            log.info("collection save ok=%s", ok)
+            ok, remote = add_to_collection(origin, password, card, variant, grade)
+            self._notify(remote)
+            log.info("collection remote save ok=%s %s", ok, remote)
 
         threading.Thread(target=work, daemon=True).start()
-        self._notify("Saving to the collection…")
 
     def _settings(self) -> None:
         dialog = SettingsDialog(self.config, self)
@@ -806,11 +855,22 @@ class MainWindow(QMainWindow):
                     progress=progress,
                     on_searchable=ready,
                 )
+                languages = [
+                    part.strip()
+                    for part in str(self.config.get("catalog_languages") or "en,ja,zh-tw,zh-cn").split(",")
+                    if part.strip() and part.strip() != "en"
+                ]
+                extra = {}
+                if set_ids is None and languages:
+                    extra = sync_tcgdex_languages(str(catalog_path()), languages, progress=progress)
                 ready()
-                self._sync_message = (
+                bits = [
                     f"Ready · {result['hashed']} new fingerprints, "
                     f"{result['skipped']} sets skipped, {result['errors']} set errors"
-                )
+                ]
+                for lang, info in extra.items():
+                    bits.append(f"{lang} {info['sets']} sets / {info['cards']} cards")
+                self._sync_message = " · ".join(bits)
             except Exception as error:
                 log.exception("catalog sync")
                 ready()

@@ -120,6 +120,18 @@ def _market_label(card: CatalogCard) -> str:
     return ""
 
 
+def candidate_percent(distance: float) -> int:
+    return max(0, min(100, int(round((1.0 - distance / 0.42) * 100))))
+
+
+def _worth_showing(match: FrameMatch) -> bool:
+    if match.best is None or match.status == "no_card":
+        return False
+    if match.confidence < 0.25:
+        return False
+    return candidate_percent(match.best.distance) >= 15
+
+
 def confidence_word(confidence: float, status: str) -> str:
     if status == "no_card":
         return "No card"
@@ -160,6 +172,8 @@ class PricePanel(QWidget):
         self._thumb_jobs: set[str] = set()
         self.thumb_ready.connect(self._apply_thumb)
 
+        self.lock_label = QLabel("Live")
+        self.lock_label.setObjectName("lockState")
         self.banner = QLabel("Point a region at a card.")
         self.banner.setWordWrap(True)
         self.banner.setObjectName("banner")
@@ -205,6 +219,9 @@ class PricePanel(QWidget):
         self.search.setPlaceholderText("Search name or number, Enter to lock")
         self.search.textChanged.connect(self._search)
         self.search.returnPressed.connect(self._lock_first_result)
+        self.back_live = QPushButton("Back to live")
+        self.back_live.setVisible(False)
+        self.back_live.clicked.connect(self._back_to_live)
         self.alts = QListWidget()
         self.alts.setObjectName("candidates")
         self.alts.setIconSize(QSize(46, 64))
@@ -233,6 +250,7 @@ class PricePanel(QWidget):
         details_layout.setContentsMargins(0, 0, 0, 0)
         details_layout.setSpacing(6)
         for widget in (
+            self.lock_label,
             self.banner,
             self.image,
             self.name,
@@ -276,6 +294,7 @@ class PricePanel(QWidget):
         heading.setObjectName("candidateHeading")
         candidates.addWidget(heading)
         candidates.addWidget(self.search)
+        candidates.addWidget(self.back_live)
         candidates.addWidget(self.alts, 1)
         self.candidate_panel.setMinimumHeight(72 * 4 + 16 + 52)
         self._apply_style()
@@ -306,6 +325,9 @@ class PricePanel(QWidget):
 
     def show_card(self, card: CatalogCard, printings: list[CatalogCard], match: FrameMatch | None) -> None:
         self.card = card
+        self.headline_amount.setVisible(True)
+        if not self.manual_locked:
+            self._set_lock("Auto")
         self._printings = {item.id: item for item in printings}
         if card.id not in self._printings:
             self._printings[card.id] = card
@@ -332,35 +354,87 @@ class PricePanel(QWidget):
     def set_manual_lock(self, locked: bool) -> None:
         self.manual_locked = locked
         self.unlock_button.setEnabled(locked)
+        self.unlock_button.setText("Unlock pin (F10)" if locked else "Unlock (F10)")
+        self._set_lock("Pinned by you" if locked else ("Auto" if self.card is not None else "Live"))
         self._render_banner()
+
+    def go_live(self) -> None:
+        """Drop the card, the price, and any auto lock. A typed search is cleared too."""
+        self.manual_locked = False
+        self.card = None
+        self._searching = False
+        self._signals = ""
+        self._status = "no_card"
+        self._confidence = 0.0
+        self.search.blockSignals(True)
+        self.search.clear()
+        self.search.blockSignals(False)
+        self.back_live.setVisible(False)
+        self.alts.clear()
+        self._alt_cards = {}
+        self.unlock_button.setEnabled(False)
+        self.unlock_button.setText("Unlock (F10)")
+        self._set_lock("Live")
+        self.name.setText("Looking for a card...")
+        self.meta.setText("")
+        self.headline_title.setText("")
+        self.headline_amount.setText("")
+        self.headline_amount.setVisible(False)
+        self.headline_detail.setText("")
+        self.cad.setText("")
+        self.raw_title.setText("")
+        self.raw_amount.setText("")
+        self._set_banner(
+            "Looking for a card...",
+            "Nothing is priced until a card is in the region.",
+            "#24262e",
+            "#d5d8e0",
+        )
+
+    def show_reading(self, line: str) -> None:
+        self.go_live()
+        self.name.setText(line)
+        self.headline_title.setText("Catalog")
+        graded = any(token in line for token in ("CGC", "PSA", "BGS", "TAG", "ACE"))
+        self.headline_amount.setText("No graded price available" if graded else "No price available")
+        self.headline_amount.setVisible(True)
+        self._set_banner(line, line, "#3a2a12", "#ffd59a")
 
     def update_live(self, match: FrameMatch) -> None:
         self._confidence = match.confidence
         self._status = match.status
         self._signals = match.signals
+        if self._searching:
+            self._set_lock("Search")
+            return
         if self.manual_locked:
-            if not self._searching:
-                self._fill_alts(match.alternatives)
+            self._fill_alts(match.alternatives)
+            self._set_lock("Pinned by you")
             self._render_banner()
             return
-        if match.status == "no_card" and self.card is not None:
-            if match.detection is not None:
-                self._set_banner(
-                    "Not identified. Price is the previous card.",
-                    "A card is in frame but not identified. The price above is the previous card, not this one.",
-                    "#24262e",
-                    "#d5d8e0",
-                )
-            else:
-                self._set_banner(
-                    "Nothing readable. Last card stays.",
-                    "Nothing readable in frame. The last card stays up so the price does not flicker off.",
-                    "#24262e",
-                    "#d5d8e0",
-                )
+        if not _worth_showing(match):
+            self.card = None
+            self._set_lock("Live")
+            self.headline_amount.setVisible(False)
+            self.headline_amount.setText("")
+            self.headline_title.setText("")
+            self.headline_detail.setText("")
+            self.name.setText("No card detected" if match.detection is None else "Not confident")
+            self.meta.setText("")
+            self._fill_alts(match.alternatives)
+            if match.note:
+                self.show_reading(match.note)
+                return
+            self._set_banner(
+                "No card detected" if match.detection is None else "Not confident. No price until a card is clear.",
+                "The previous card is not kept on screen.",
+                "#24262e",
+                "#d5d8e0",
+            )
             return
         if not self._searching:
             self._fill_alts(match.alternatives)
+            self._set_lock("Auto")
         self._render_banner()
 
     def variant_id(self) -> str:
@@ -397,31 +471,53 @@ class PricePanel(QWidget):
         self._show_cad = checked
         self._render()
 
+    def _set_lock(self, text: str) -> None:
+        self.lock_label.setText(text)
+
+    def _back_to_live(self) -> None:
+        self._searching = False
+        self.search.blockSignals(True)
+        self.search.clear()
+        self.search.blockSignals(False)
+        self.back_live.setVisible(False)
+        self._set_lock("Pinned by you" if self.manual_locked else "Live")
+        self.alts.clear()
+        self._alt_cards = {}
+
     def _search(self, text: str) -> None:
         query = text.strip()
         self._searching = len(query) >= 2
-        if not self._searching or self._index is None:
+        self.back_live.setVisible(self._searching)
+        if not self._searching:
             return
+        self._set_lock("Search")
         self.alts.clear()
         self._alt_cards = {}
+        if self._index is None:
+            return
         shown = []
         for card in self._index.search_text(query):
             shown.append(card)
-            self._add_row(card, f"{card.name} · {card.set_name} · {card.printed_number}")
+            badge = {"en": "EN", "ja": "JP", "zh-tw": "CN", "zh-cn": "CN"}.get(getattr(card, "language", "en") or "en", "EN")
+            self._add_row(card, f"{badge} {card.name} · {card.set_name} · {card.printed_number}")
+        if not shown:
+            self.alts.addItem("No matches")
         self._request_many(shown)
 
     def _fill_alts(self, alternatives: list[Candidate]) -> None:
         self.alts.clear()
         self._alt_cards = {}
         shown = []
-        for index, candidate in enumerate(alternatives, start=1):
+        visible = [candidate for candidate in alternatives if candidate_percent(candidate.distance) >= 15]
+        for index, candidate in enumerate(visible, start=1):
             card = candidate.card
             shown.append(card)
-            percent = max(0, min(100, int(round((1.0 - candidate.distance / 0.42) * 100))))
+            percent = candidate_percent(candidate.distance)
             prefix = f"{index}. " if index <= 9 else ""
             price = _market_label(card)
             tail = f"  {price}" if price else ""
-            self._add_row(card, f"{prefix}{percent}%  {card.name} · {card.set_name} · {card.printed_number}{tail}")
+            badge = {"en": "EN", "ja": "JP", "zh-tw": "CN", "zh-cn": "CN"}.get(getattr(card, "language", "en") or "en", "EN")
+            self._add_row(card, f"{prefix}{badge} {percent}%  {card.name} · {card.set_name} · {card.printed_number}{tail}")
         self._request_many(shown)
 
     def _add_row(self, card: CatalogCard, label: str) -> None:
@@ -492,6 +588,7 @@ class PricePanel(QWidget):
             return
         printings = self._index.same_name(card.name) if self._index is not None else [card]
         self.show_card(card, printings, None)
+        self.set_manual_lock(True)
         self.manual_card.emit(card)
 
     def _view(self) -> PriceView | None:
@@ -553,10 +650,11 @@ class PricePanel(QWidget):
     def _render(self) -> None:
         self._render_banner()
         if self.card is None:
-            self.name.setText("Waiting for a card")
-            self.meta.setText("")
-            self.headline_amount.setText("—")
+            if not self.name.text():
+                self.name.setText("Looking for a card...")
+            self.headline_amount.setVisible(False)
             return
+        self.headline_amount.setVisible(True)
         card = self.card
         self.name.setText(card.name)
         year = f"{card.set_year} · " if card.set_year else ""
@@ -592,6 +690,7 @@ class PricePanel(QWidget):
             """
             QWidget { background: #12141a; color: #e7e9ef; }
             QLabel { color: #e7e9ef; background: transparent; }
+            QLabel#lockState { font-size: 13px; font-weight: 700; color: #9ec1ff; }
             QLabel#cardName { font-size: 18px; font-weight: 700; }
             QLabel#cardMeta, QLabel#priceDetail, QLabel#collectr { font-size: 12px; color: #b7bcc8; }
             QLabel#price { font-size: 26px; font-weight: 700; }

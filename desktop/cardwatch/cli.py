@@ -15,6 +15,9 @@ def import_all() -> None:
     import cardwatch.cards  # noqa: F401
     import cardwatch.catalog  # noqa: F401
     import cardwatch.collection_client  # noqa: F401
+    import cardwatch.collection_store  # noqa: F401
+    import cardwatch.collection_view  # noqa: F401
+    import cardwatch.slab  # noqa: F401
     import cardwatch.config  # noqa: F401
     import cardwatch.coords  # noqa: F401
     import cardwatch.detect  # noqa: F401

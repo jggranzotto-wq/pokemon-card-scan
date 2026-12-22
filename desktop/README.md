@@ -66,7 +66,11 @@ Leave the key empty and the row stays **Not connected**. To turn it on, register
 
 ### Add to the collection tracker
 
-**Settings → Collection URL** is the existing web app (for example `https://web-production-fcdfd.up.railway.app`) and **Collection password** is that server's `COLLECTION_PASSWORD`. **Add to collection** posts the card you are looking at, including the variant and grade you picked, to `POST /api/collection`. Nothing is sent until you press the button.
+**Settings → Collection URL** is the existing web app (for example `https://web-production-fcdfd.up.railway.app`) and **Collection password** is that server's `COLLECTION_PASSWORD`. **Add to collection** saves the card on this PC (`%APPDATA%\CardWatch\collection.sqlite`). **Collection** opens that list, with quantity, the price captured at add time, a USD total, a CAD estimate when a rate is available, and **Export CSV**. If a collection URL and password are set, the same add is also posted to that tracker and a failure is shown. The previously used Railway host currently returns 404, so leave the URL empty unless you have a tracker that is up.
+
+**Unlock (F10)** drops a pin or an auto lock and clears the card and the price immediately. If F10 is taken by another program, CardWatch logs the failure and also listens for **Ctrl+Shift+F10**. The keys can be changed in Settings. The label above the card says **Live**, **Auto**, or **Pinned by you**.
+
+**Download catalog** also lists Japanese (`ja`), Traditional Chinese (`zh-tw`), and Simplified Chinese (`zh-cn`) from TCGdex. Those rows are labeled JP or CN. A Japanese or Chinese card uses its own TCGdex price (TCGPlayer USD or Cardmarket EUR). It does not borrow the English printing's price. A graded slab with no catalog row shows the label it read, for example `Read: Steelix · JP · CGC 9 — not in catalog`, and **No graded price available**.
 
 ### Keys
 
