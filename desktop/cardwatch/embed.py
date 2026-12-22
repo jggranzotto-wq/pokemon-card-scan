@@ -94,10 +94,20 @@ def embedding_cache_path(card_id: str) -> Path:
     return folder / f"{safe}.npy"
 
 
-def card_embedding(card_id: str, image_url: str) -> np.ndarray | None:
+def card_embedding(card_id: str, image_url: str, *, cache_only: bool = False) -> np.ndarray | None:
     path = embedding_cache_path(card_id)
     if path.is_file():
         return np.load(path)
+    if cache_only:
+        from .artwork import load_art
+
+        art = load_art(card_id, image_url, cache_only=True)
+        if art is None:
+            return None
+        vector = embed_bgr(art)
+        if vector is not None:
+            np.save(path, vector)
+        return vector
     if not image_url:
         return None
     try:

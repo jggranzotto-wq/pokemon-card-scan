@@ -17,13 +17,21 @@ def art_cache_path(card_id: str):
     return folder / f"{safe}.jpg"
 
 
-def load_art(card_id: str, url: str) -> np.ndarray | None:
+def load_art(card_id: str, url: str, *, cache_only: bool = False) -> np.ndarray | None:
     path = art_cache_path(card_id)
     if path.is_file():
         image = cv2.imread(str(path))
         if image is not None:
             return image
-    if not url:
+    from .features import decode_image as decode_thumb
+    from .thumbs import recall
+
+    cached = recall(card_id)
+    if cached:
+        image = decode_thumb(cached)
+        if image is not None:
+            return image
+    if cache_only or not url:
         return None
     try:
         raw = get_bytes(url, headers={"Accept": "image/*"}, timeout=20, attempts=2)
@@ -54,13 +62,13 @@ def artwork_score(query_bgr: np.ndarray, reference_bgr: np.ndarray) -> float:
     return float(good) + (1.0 - hash_gap)
 
 
-def rerank_by_artwork(warp: np.ndarray, candidates: list) -> list:
+def rerank_by_artwork(warp: np.ndarray, candidates: list, *, cache_only: bool = False) -> list:
     """Return candidates sorted by artwork score when at least one image is available."""
     scored = []
     any_art = False
     for candidate in candidates:
         card = candidate.card
-        art = load_art(card.id, card.image_large or card.image_small)
+        art = load_art(card.id, card.image_large or card.image_small, cache_only=cache_only)
         if art is None:
             scored.append((candidate, -1.0))
             continue

@@ -55,6 +55,7 @@ def recognition_worker(commands: Queue, results: Queue) -> None:
     replay: list[str] = []
     replay_at = 0
     scans = 0
+    last_thumb = None
     while True:
         try:
             command = commands.get(timeout=0.05)
@@ -115,8 +116,18 @@ def recognition_worker(commands: Queue, results: Queue) -> None:
                     raise RuntimeError("replay frame missing")
             else:
                 frame = capture.read()
-            match, event = session.push(frame, index, ocr=True, force=force)
+            thumb = cv2.resize(frame, (32, 32), interpolation=cv2.INTER_AREA)
+            changed = last_thumb is None or float(cv2.absdiff(thumb, last_thumb).mean()) > 4.0
+            last_thumb = thumb
+            # Watch mode stays on the fast path so a changed frame is scanned
+            # again within about a second. F8 still runs the full holo pass.
+            if force:
+                match, event = session.push(frame, index, ocr=True, force=True, fast=False)
+            else:
+                match, event = session.push(frame, index, ocr=True, force=False, fast=True)
             scans += 1
+            if not changed and not force:
+                time.sleep(0.05)
             color = (80, 220, 140) if match.status == "matched" else (80, 180, 255)
             preview = draw_detection(frame, match.detection, color)
             ok, encoded = cv2.imencode(".jpg", preview, [int(cv2.IMWRITE_JPEG_QUALITY), 70])
