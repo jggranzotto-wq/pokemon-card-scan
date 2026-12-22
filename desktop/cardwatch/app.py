@@ -326,6 +326,8 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence("F8"), self, self._force)
         QShortcut(QKeySequence("F9"), self, self._toggle)
         QShortcut(QKeySequence("F10"), self, self._unlock)
+        for rank in range(1, 10):
+            QShortcut(QKeySequence(str(rank)), self, lambda rank=rank: self._pick_rank(rank))
         bridge = HotkeyBridge(self)
         bridge.force_scan.connect(self._force)
         bridge.toggle_watch.connect(self._toggle)
@@ -595,9 +597,19 @@ class MainWindow(QMainWindow):
         if priced is not None:
             self._apply_price(priced)
         if self.manual.active:
-            if match is not None:
-                self.panel.update_live(match)
-            return
+            if (
+                match is not None
+                and match.ocr_name
+                and self.panel.card is not None
+                and not _name_agrees(match.ocr_name, self.panel.card.name)
+            ):
+                self.manual.unlock()
+                self.user_override = False
+                self.panel.set_manual_lock(False)
+            else:
+                if match is not None:
+                    self.panel.update_live(match)
+                return
         if match is None or match.best is None:
             if match is not None:
                 self.panel.update_live(match)
@@ -644,6 +656,12 @@ class MainWindow(QMainWindow):
         self.user_override = True
         self.panel.set_manual_lock(True)
         self._queue_price(card)
+
+    def _pick_rank(self, number: int) -> None:
+        focus = QApplication.focusWidget()
+        if isinstance(focus, QLineEdit):
+            return
+        self.panel.pick_ranked(number)
 
     def _unlock(self) -> None:
         self.manual.unlock()

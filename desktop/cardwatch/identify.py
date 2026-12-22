@@ -10,10 +10,21 @@ from __future__ import annotations
 from collections import Counter, deque
 from dataclasses import dataclass, field
 
+import numpy as np
+
 from .cards import CardIndex, CatalogCard
 from .detect import Detection, detect_candidates, inset_polygon, warp_quad
 from .features import compute_features
-from .ocr import OcrRead, catalog_name_in_text, numbers_match, read_card, read_scene
+from .ocr import (
+    SET_CODES,
+    OcrRead,
+    catalog_name_in_text,
+    numbers_match,
+    read_card,
+    read_number_strip,
+    read_scene,
+    sharpness,
+)
 
 # Tuned on stream-like renders of real catalog art. A wrong auto-lock is worse
 # than leaving the frame uncertain.
@@ -38,6 +49,7 @@ class FrameMatch:
     ocr_name: str = ""
     detection: Detection | None = None
     margin: float = 0.0
+    signals: str = ""
 
 
 def _confidence(best: float, margin: float) -> float:
@@ -85,6 +97,18 @@ def _number_and_total(card: CatalogCard, ocr: OcrRead) -> bool:
 def rank_by_name(index: CardIndex, features, name: str, ocr: OcrRead, detection: Detection | None) -> FrameMatch:
     """A readable Pokémon name limits the search to that name's printings."""
     pool = index.same_name(name)
+    code = (ocr.set_code or "").upper()
+    mapped = SET_CODES.get(code, "")
+    if code:
+        narrowed = [
+            card
+            for card in pool
+            if card.set_id == mapped
+            or code.casefold() in (card.set_id or "").casefold()
+            or code.casefold() in (card.set_name or "").casefold()
+        ]
+        if narrowed:
+            pool = narrowed
     if not pool:
         return FrameMatch("no_card", 0.0, None, ocr_name=name, detection=detection)
     ranked_pairs = index.distance_for_ids(features, {card.id for card in pool})
@@ -219,7 +243,19 @@ def identify_frame(frame, index: CardIndex, *, ocr: bool = False) -> FrameMatch:
             return current
         if current.best and current.best.distance < 0.08 and current.status == "matched" and not current.ocr_name:
             return current
-    return winner or FrameMatch("no_card", 0.0, None)
+    winner = winner or FrameMatch("no_card", 0.0, None)
+    if (
+        ocr
+        and winner.detection is not None
+        and not winner.ocr_number
+        and sharpness(winner.detection.warp) >= 35
+    ):
+        strip = read_number_strip(winner.detection.warp)
+        if strip.number and winner.ocr_name:
+            refined = rank_by_name(index, compute_features(winner.detection.warp), winner.ocr_name, strip, winner.detection)
+            if refined.best is not None:
+                winner = refined
+    return winner
 
 
 def _better(current: FrameMatch, winner: FrameMatch) -> bool:
@@ -230,52 +266,204 @@ def _better(current: FrameMatch, winner: FrameMatch) -> bool:
     return current.best.distance < winner.best.distance
 
 
+def _signal_text(name: bool, number: bool, set_hit: bool, image: bool) -> str:
+    parts = []
+    if name:
+        parts.append("name")
+    if number:
+        parts.append("number")
+    if set_hit:
+        parts.append("set")
+    if image:
+        parts.append("image")
+    return " · ".join(parts)
+
+
 class WatchSession:
-    """Lock a card after repeated confident frames. A single glance does not replace the lock."""
+    """Keep the highlighted printing steady while a card is held and moved.
+
+    Scores decay over about two seconds. A new printing replaces the highlight
+    only after it leads by a clear margin for several frames. The vote resets
+    when the Pokémon name changes or the card leaves the region.
+    """
+
+    DECAY = 0.72
+    LEAD = 1.22
+    HOLD_FRAMES = 4
+    MISS_RESET = 6
+    BLUR_SKIP = 35.0
 
     def __init__(self) -> None:
-        self.history: deque[FrameMatch] = deque(maxlen=5)
+        self.history: deque[FrameMatch] = deque(maxlen=12)
         self.locked_id: str | None = None
         self.locked_confidence = 0.0
+        self.scores: dict[str, float] = {}
+        self.cards: dict[str, CatalogCard] = {}
+        self.shown_name = ""
+        self.challenger = 0
+        self.misses = 0
+        self.number_votes: Counter[str] = Counter()
+        self.total_votes: Counter[str] = Counter()
+        self.code_votes: Counter[str] = Counter()
+        self._polygon: np.ndarray | None = None
 
     def reset(self) -> None:
         self.history.clear()
         self.locked_id = None
         self.locked_confidence = 0.0
+        self.scores.clear()
+        self.cards.clear()
+        self.shown_name = ""
+        self.challenger = 0
+        self.misses = 0
+        self.number_votes.clear()
+        self.total_votes.clear()
+        self.code_votes.clear()
+        self._polygon = None
 
     def push(self, frame, index: CardIndex, *, ocr: bool = False, force: bool = False) -> tuple[FrameMatch, str]:
         match = identify_frame(frame, index, ocr=ocr or force)
+        sharp = sharpness(frame)
+        if match.detection is not None:
+            card_sharp = sharpness(match.detection.warp)
+            sharp = max(sharp, card_sharp)
+        return self.consider(match, sharpness=sharp, force=force)
+
+    def consider(self, match: FrameMatch, *, sharpness: float = 100.0, force: bool = False) -> tuple[FrameMatch, str]:
         self.history.append(match)
-        if match.best is None:
+        if match.best is None or match.detection is None and match.best is None:
+            self.misses += 1 if sharpness >= self.BLUR_SKIP else 0.5
+            if self.misses >= self.MISS_RESET:
+                self.reset()
+                return match, "hold"
+            return self._stable(match, "hold"), "hold"
+        if not self._same_card(match):
+            self.scores.clear()
+            self.locked_id = None
+            self.shown_name = ""
+            self.challenger = 0
+            self.number_votes.clear()
+            self.total_votes.clear()
+            self.code_votes.clear()
+        self._polygon = None if match.detection is None else match.detection.polygon
+        self.misses = 0
+        if match.ocr_name and self.shown_name and not _name_agrees(match.ocr_name, self.shown_name):
+            self.scores.clear()
+            self.locked_id = None
+            self.challenger = 0
+            self.number_votes.clear()
+            self.total_votes.clear()
+            self.code_votes.clear()
+            self.shown_name = match.ocr_name
+        elif match.ocr_name and not self.shown_name:
+            self.shown_name = match.ocr_name
+        if sharpness < self.BLUR_SKIP and self.locked_id and not force:
+            return self._stable(match, "hold"), "hold"
+        self._vote(match, sharpness, force)
+        return self._choose(match, force)
+
+    def _same_card(self, match: FrameMatch) -> bool:
+        if self._polygon is None or match.detection is None:
+            return True
+        previous = np.asarray(self._polygon, dtype=np.float32).reshape(-1, 2).mean(axis=0)
+        current = np.asarray(match.detection.polygon, dtype=np.float32).reshape(-1, 2).mean(axis=0)
+        return float(np.linalg.norm(current - previous)) < 80
+
+    def _vote(self, match: FrameMatch, sharp: float, force: bool) -> None:
+        weight = 1.0 if force else max(0.2, min(1.0, sharp / 180.0))
+        if match.ocr_number and sharp >= self.BLUR_SKIP:
+            self.number_votes[match.ocr_number] += 1
+        voted_number = self.number_votes.most_common(1)[0][0] if self.number_votes else ""
+        seen: set[str] = set()
+        rows = list(match.alternatives)
+        if match.best is not None and all(item.card.id != match.best.card.id for item in rows):
+            rows.append(match.best)
+        for candidate in rows:
+            card = candidate.card
+            if self.shown_name and match.ocr_name and not _name_agrees(self.shown_name, card.name):
+                continue
+            seen.add(card.id)
+            self.cards[card.id] = card
+            bonus = 1.0
+            if voted_number and numbers_match(card.number, voted_number):
+                bonus += 0.8
+            self.scores[card.id] = self.scores.get(card.id, 0.0) * self.DECAY + weight * max(0.05, 1.0 - candidate.distance) * bonus
+        for card_id in list(self.scores):
+            if card_id not in seen:
+                self.scores[card_id] *= self.DECAY
+                if self.scores[card_id] < 0.03:
+                    del self.scores[card_id]
+
+    def _choose(self, match: FrameMatch, force: bool) -> tuple[FrameMatch, str]:
+        if not self.scores:
             return match, "hold"
-        if match.ocr_name and not _name_agrees(match.ocr_name, match.best.card.name):
-            return match, "hold"
-        if (
-            self.locked_id
-            and match.ocr_name
-            and _name_agrees(match.ocr_name, match.best.card.name)
-            and match.status in {"matched", "uncertain"}
-        ):
-            locked_cards = [card for card in index.cards if card.id == self.locked_id]
-            if locked_cards and not _name_agrees(match.ocr_name, locked_cards[0].name):
-                self.locked_id = None
-        if force and match.status == "matched":
-            event = "new_lock" if self.locked_id != match.best.card.id else "hold"
-            self.locked_id = match.best.card.id
-            self.locked_confidence = match.confidence
-            return match, event
-        votes = [
-            item.best.card.id
-            for item in self.history
-            if item.status == "matched" and item.best is not None
-        ]
-        if not votes:
-            return match, "hold"
-        top, count = Counter(votes).most_common(1)[0]
-        very_clear = match.status == "matched" and match.confidence >= 0.86 and match.best.card.id == top
-        if (count >= 2 and match.best.card.id == top) or very_clear:
-            event = "new_lock" if self.locked_id != top else "hold"
-            self.locked_id = top
-            self.locked_confidence = match.confidence
-            return match, event
-        return match, "hold"
+        ranked = sorted(self.scores, key=lambda card_id: self.scores[card_id], reverse=True)
+        leader = ranked[0]
+        if force and match.best is not None and match.status == "matched":
+            leader = match.best.card.id
+            self.scores[leader] = max(self.scores.get(leader, 0.0), 1.0)
+        if self.locked_id is None:
+            self.locked_id = leader
+            self.challenger = 0
+            event = "new_lock"
+        elif leader != self.locked_id and self.scores[leader] >= self.scores.get(self.locked_id, 0.0) * self.LEAD:
+            self.challenger += 1
+            needed = 2 if self.number_votes else self.HOLD_FRAMES
+            if self.challenger >= needed:
+                self.locked_id = leader
+                self.challenger = 0
+                event = "new_lock"
+            else:
+                event = "hold"
+        else:
+            self.challenger = 0
+            event = "hold"
+        self.locked_confidence = match.confidence
+        stable = self._stable(match, event)
+        return stable, event
+
+    def _stable(self, match: FrameMatch, event: str) -> FrameMatch:
+        if self.locked_id is None or self.locked_id not in self.cards:
+            return match
+        card = self.cards[self.locked_id]
+        ranked_ids = sorted(self.scores, key=lambda card_id: self.scores[card_id], reverse=True)
+        alternatives = []
+        for card_id in ranked_ids:
+            stored = self.cards.get(card_id)
+            if stored is None:
+                continue
+            if self.shown_name and not _name_agrees(self.shown_name, stored.name) and stored.name.casefold() != card.name.casefold():
+                continue
+            score = self.scores[card_id]
+            alternatives.append(Candidate(stored, max(0.0, 1.0 - min(score, 1.0))))
+        if not alternatives:
+            alternatives = [Candidate(card, 0.2)]
+        best = next((item for item in alternatives if item.card.id == card.id), alternatives[0])
+        voted_number = self.number_votes.most_common(1)[0][0] if self.number_votes else ""
+        number_hit = bool(voted_number) and numbers_match(card.number, voted_number) and self.number_votes[voted_number] >= 2
+        name_hit = bool(self.shown_name) and _name_agrees(self.shown_name, card.name)
+        image_hit = match.best is not None and match.best.card.id == card.id and match.best.distance <= 0.48
+        set_hit = bool(match.best) and match.best.card.set_id == card.set_id and number_hit
+        signals = _signal_text(name_hit, number_hit, set_hit, image_hit)
+        agreed = sum(1 for flag in (name_hit, number_hit, set_hit, image_hit) if flag)
+        if agreed >= 2 and number_hit:
+            status = "matched"
+            confidence = max(match.confidence, 0.8)
+        elif name_hit or image_hit:
+            status = "uncertain"
+            confidence = min(match.confidence or 0.45, 0.6)
+        else:
+            status = match.status
+            confidence = match.confidence
+        self.locked_confidence = confidence
+        return FrameMatch(
+            status=status,
+            confidence=confidence,
+            best=best,
+            alternatives=alternatives[:8],
+            ocr_number=voted_number or match.ocr_number,
+            ocr_name=self.shown_name or match.ocr_name,
+            detection=match.detection,
+            margin=match.margin,
+            signals=signals,
+        )

@@ -110,6 +110,16 @@ class CardImage(QWidget):
         painter.drawPixmap(x, y, scaled)
 
 
+def _market_label(card: CatalogCard) -> str:
+    prices = card.prices or {}
+    for key in ("holofoil", "reverseHolofoil", "normal", "unlimitedHolofoil"):
+        row = prices.get(key) or {}
+        market = row.get("market") if isinstance(row, dict) else None
+        if isinstance(market, (int, float)) and market > 0:
+            return f"${market:,.2f}"
+    return ""
+
+
 def confidence_word(confidence: float, status: str) -> str:
     if status == "no_card":
         return "No card"
@@ -143,6 +153,7 @@ class PricePanel(QWidget):
         self._show_cad = True
         self._status = "no_card"
         self._confidence = 0.0
+        self._signals = ""
         self._searching = False
         self.manual_locked = False
         self._placeholder = _placeholder_icon()
@@ -311,6 +322,7 @@ class PricePanel(QWidget):
         if match is not None:
             self._confidence = match.confidence
             self._status = match.status
+            self._signals = match.signals
             self._fill_alts(match.alternatives)
         self.image.set_message("Loading image…")
         self._request_thumb(card)
@@ -325,6 +337,7 @@ class PricePanel(QWidget):
     def update_live(self, match: FrameMatch) -> None:
         self._confidence = match.confidence
         self._status = match.status
+        self._signals = match.signals
         if self.manual_locked:
             if not self._searching:
                 self._fill_alts(match.alternatives)
@@ -401,11 +414,14 @@ class PricePanel(QWidget):
         self.alts.clear()
         self._alt_cards = {}
         shown = []
-        for candidate in alternatives:
+        for index, candidate in enumerate(alternatives, start=1):
             card = candidate.card
             shown.append(card)
             percent = max(0, min(100, int(round((1.0 - candidate.distance / 0.42) * 100))))
-            self._add_row(card, f"{percent}%  {card.name} · {card.set_name} · {card.printed_number}")
+            prefix = f"{index}. " if index <= 9 else ""
+            price = _market_label(card)
+            tail = f"  {price}" if price else ""
+            self._add_row(card, f"{prefix}{percent}%  {card.name} · {card.set_name} · {card.printed_number}{tail}")
         self._request_many(shown)
 
     def _add_row(self, card: CatalogCard, label: str) -> None:
@@ -458,6 +474,13 @@ class PricePanel(QWidget):
         if self.card is not None and self.card.id == card_id:
             self.set_image(pixmap)
 
+    def pick_ranked(self, number: int) -> None:
+        if number < 1:
+            return
+        item = self.alts.item(number - 1)
+        if item is not None:
+            self._alt_clicked(item)
+
     def _lock_first_result(self) -> None:
         item = self.alts.item(0)
         if item is not None:
@@ -485,6 +508,11 @@ class PricePanel(QWidget):
             cad_label=self._cad_label,
         )
 
+    def _signal_banner(self, text: str) -> str:
+        if not self._signals:
+            return text
+        return f"{text} · {self._signals}"
+
     def _set_banner(self, text: str, tip: str, background: str, color: str) -> None:
         self.banner.setText(text)
         self.banner.setToolTip(tip)
@@ -511,11 +539,11 @@ class PricePanel(QWidget):
             return
         word = confidence_word(self._confidence, self._status)
         if self._status == "matched":
-            self._set_banner(f"Match · {word}", word, "#143024", "#b8ffcf")
+            self._set_banner(self._signal_banner(f"Match · {word}"), word, "#143024", "#b8ffcf")
         elif self._status == "uncertain":
             self._set_banner(
-                f"Check this card · {word}",
-                "Close printings are in the candidate list.",
+                self._signal_banner(f"Not confident · {word}"),
+                "Close printings are in the candidate list. Press 1-9 to pin one.",
                 "#3a2a12",
                 "#ffd59a",
             )

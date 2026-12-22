@@ -16,7 +16,26 @@ import numpy as np
 from .features import crop_frac
 
 _NUMBER = re.compile(r"\b([A-Z]{0,4}\d{1,3})\s*/\s*(\d{1,3}|[A-Z]{1,4})\b", re.I)
+_PROMO = re.compile(r"\b(SVP|SWSH|TG|GG|SV)\s*0*(\d{1,3})\b", re.I)
 _WORD = re.compile(r"[A-Za-z][A-Za-z'’-]{2,}")
+
+# Printed set codes that are not the catalog id. Used only when the bottom strip is legible.
+SET_CODES = {
+    "SVI": "sv1",
+    "PAL": "sv2",
+    "OBF": "sv3",
+    "MEW": "sv3pt5",
+    "PAR": "sv4",
+    "PAF": "sv4pt5",
+    "TEF": "sv5",
+    "TWM": "sv6",
+    "SFA": "sv6pt5",
+    "SCR": "sv7",
+    "SSP": "sv8",
+    "PRE": "sv8pt5",
+    "JTG": "sv9",
+    "SVP": "svp",
+}
 
 
 @dataclass
@@ -26,6 +45,7 @@ class OcrRead:
     total: str
     name_guess: str
     available: bool
+    set_code: str = ""
 
 
 def tesseract_command() -> str | None:
@@ -128,6 +148,45 @@ def read_scene(bgr: np.ndarray) -> OcrRead:
     return _pack_ocr(text, text)
 
 
+def sharpness(bgr: np.ndarray) -> float:
+    """Variance of the Laplacian. A moving, blurry frame scores low."""
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY) if bgr.ndim == 3 else bgr
+    small = cv2.resize(gray, (160, 220), interpolation=cv2.INTER_AREA)
+    return float(cv2.Laplacian(small, cv2.CV_64F).var())
+
+
+def read_number_strip(bgr: np.ndarray) -> OcrRead:
+    """OCR the bottom corners, where modern cards print 040/131 and the set code."""
+    command = tesseract_command()
+    if not command:
+        return OcrRead("", "", "", "", False)
+    try:
+        import pytesseract
+    except ImportError:
+        return OcrRead("", "", "", "", False)
+    pytesseract.pytesseract.tesseract_cmd = command
+    strips = [
+        crop_frac(bgr, (0.02, 0.84, 0.62, 0.15)),
+        crop_frac(bgr, (0.38, 0.84, 0.60, 0.15)),
+    ]
+    config = "--psm 7 -c tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/"
+    texts = []
+    for strip in strips:
+        if strip.size == 0:
+            continue
+        gray = cv2.cvtColor(strip, cv2.COLOR_BGR2GRAY) if strip.ndim == 3 else strip
+        large = cv2.resize(gray, None, fx=3.0, fy=3.0, interpolation=cv2.INTER_CUBIC)
+        blur = cv2.GaussianBlur(large, (0, 0), 1.0)
+        sharp = cv2.addWeighted(large, 1.6, blur, -0.6, 0)
+        binary = cv2.threshold(sharp, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1]
+        try:
+            texts.append(pytesseract.image_to_string(sharp, config=config))
+            texts.append(pytesseract.image_to_string(binary, config=config))
+        except Exception:
+            continue
+    return _pack_ocr("", "\n".join(texts))
+
+
 def read_card(bgr: np.ndarray) -> OcrRead:
     command = tesseract_command()
     if not command:
@@ -138,18 +197,24 @@ def read_card(bgr: np.ndarray) -> OcrRead:
         return OcrRead("", "", "", "", False)
     pytesseract.pytesseract.tesseract_cmd = command
     name_crop = crop_frac(bgr, (0.06, 0.015, 0.72, 0.16))
-    number_crop = crop_frac(bgr, (0.40, 0.82, 0.56, 0.16))
     try:
         name_text = _read_text(name_crop, "--psm 7")
-        number_text = _read_text(number_crop, "--psm 7 -c tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/")
     except Exception:
         return OcrRead("", "", "", "", False)
-    text = f"{name_text}\n{number_text}"
-    return _pack_ocr(name_text, text)
+    strip = read_number_strip(bgr)
+    text = f"{name_text}\n{strip.text}"
+    packed = _pack_ocr(name_text, text)
+    if strip.number and not packed.number:
+        packed.number = strip.number
+        packed.total = strip.total
+    if strip.set_code and not packed.set_code:
+        packed.set_code = strip.set_code
+    return packed
 
 
-def _pack_ocr(name_text: str, text: str) -> OcrRead:
-    match = _NUMBER.search(text) or _NUMBER.search(name_text)
+def parse_collector(text: str) -> tuple[str, str, str]:
+    """Return (number, printed total, set code) from a bottom-strip reading."""
+    match = _NUMBER.search(text or "")
     number = ""
     total = ""
     if match:
@@ -157,9 +222,33 @@ def _pack_ocr(name_text: str, text: str) -> OcrRead:
         total = match.group(2).upper()
         if number.isdigit():
             number = str(int(number))
+        if total.isdigit():
+            total = str(int(total))
+    else:
+        promo = _PROMO.search(text or "")
+        if promo:
+            prefix = promo.group(1).upper()
+            number = f"{prefix}{int(promo.group(2))}"
+    code = ""
+    for found in re.findall(r"\b[A-Z]{2,4}\b", (text or "").upper()):
+        if found in SET_CODES:
+            code = found
+            break
+    return number, total, code
+
+
+def _pack_ocr(name_text: str, text: str) -> OcrRead:
+    number, total, code = parse_collector(f"{text}\n{name_text}")
     words = _WORD.findall(name_text)
     name_guess = " ".join(words[:4])
-    return OcrRead(text=text.strip(), number=number, total=total, name_guess=name_guess, available=True)
+    return OcrRead(
+        text=text.strip(),
+        number=number,
+        total=total,
+        name_guess=name_guess,
+        available=True,
+        set_code=code,
+    )
 
 
 def numbers_match(card_number: str, ocr_number: str) -> bool:

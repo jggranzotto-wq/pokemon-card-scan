@@ -18,7 +18,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from cardwatch.cards import CardIndex, CatalogCard
 from cardwatch.features import decode_image
 from cardwatch.http_util import get_bytes
-from cardwatch.identify import identify_frame
+from cardwatch.identify import identify_frame, rank_by_name
+from cardwatch.ocr import OcrRead
 
 SAMPLES = [
     ("sv8pt5-40", "Sylveon", "Prismatic Evolutions", "sv8pt5", "40", "131", "https://assets.tcgdex.net/en/sv/sv08.5/040/high.webp"),
@@ -102,6 +103,15 @@ class HandheldTests(unittest.TestCase):
         cls.images = images
         cls.index = CardIndex.from_images(list(zip(cards, images)))
         cls.sylveon = images[0]
+
+    def test_number_and_set_resolve_prismatic_sylveon(self):
+        from cardwatch.features import compute_features
+
+        features = compute_features(self.sylveon)
+        read = OcrRead("040/131 PRE", "40", "131", "Sylveon", True, set_code="PRE")
+        match = rank_by_name(self.index, features, "Sylveon", read, None)
+        self.assertIsNotNone(match.best)
+        self.assertEqual(match.best.card.id, "sv8pt5-40")
 
     def test_sleeved_sylveon_is_not_warp_energy(self):
         frame = handheld(self.sylveon, np.random.default_rng(7))
