@@ -12,10 +12,11 @@ from collections import Counter, deque
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 
+import cv2
 import numpy as np
 
 from .cards import CardIndex, CatalogCard
-from .detect import Detection, detect_candidates, inset_polygon, warp_quad
+from .detect import Detection, detect_candidates, inset_polygon, warp_quad, warp_quad_for_ocr
 from .features import compute_features
 from .slab import parse_slab
 from .ocr import (
@@ -28,6 +29,7 @@ from .ocr import (
     read_holo_name,
     read_scene,
     sharpness,
+    upscale_for_ocr,
 )
 
 # Tuned on stream-like renders of real catalog art. A wrong auto-lock is worse
@@ -182,7 +184,14 @@ def rank_by_name(index: CardIndex, features, name: str, ocr: OcrRead, detection:
             detection=detection,
             margin=margin,
         )
-    ranked = [Candidate(card, dist) for card, dist in ranked_pairs[:5]]
+    ranked = [Candidate(card, dist) for card, dist in ranked_pairs]
+    if detection is not None and not ocr.number:
+        from .artwork import rerank_by_artwork
+
+        artwork = rerank_by_artwork(detection.warp, ranked, cache_only=True)
+        if artwork:
+            ranked = artwork
+    ranked = ranked[:8]
     best = ranked[0]
     second = ranked[1].distance if len(ranked) > 1 else best.distance + 0.2
     margin = second - best.distance
@@ -272,20 +281,93 @@ def _variant_warps(frame, detection: Detection) -> list[Detection]:
     return variants
 
 
-def _fast_name(frame, detections: list[Detection], names: list[str]) -> tuple[str, OcrRead, str]:
-    """Cheap name read for the watch loop. Holo retries stay on the forced scan."""
-    scene_read = read_scene(frame)
-    named = catalog_name_in_text(f"{scene_read.name_guess}\n{scene_read.text}", names) or ""
-    if named:
-        return named, scene_read, "region"
-    if detections:
-        card_top = detections[0].warp[: max(1, int(detections[0].warp.shape[0] * 0.20))]
-        name_band = card_top[:, : max(1, int(card_top.shape[1] * 0.72))]
+def _expand_polygon(polygon: np.ndarray, fraction: float) -> np.ndarray:
+    pts = np.asarray(polygon, dtype=np.float32).reshape(-1, 2)
+    center = pts.mean(axis=0)
+    return center + (pts - center) * (1.0 + fraction)
+
+
+def _ocr_warp(frame, detection: Detection) -> np.ndarray:
+    """Straighten the card large enough to read, including a little of the bottom edge."""
+    expanded = _expand_polygon(detection.polygon, 0.06)
+    warped = warp_quad_for_ocr(frame, expanded)
+    if warped is not None:
+        return warped
+    return upscale_for_ocr(detection.warp)
+
+
+def _card_name(frame, detections: list[Detection], names: list[str]) -> tuple[str, OcrRead, str]:
+    from .ocr import _overlay_text
+
+    height, width = frame.shape[:2]
+    frame_area = float(max(1, height * width))
+
+    def area(detection: Detection) -> float:
+        pts = detection.polygon.reshape(4, 2)
+        return float(cv2.contourArea(pts.astype("float32")))
+
+    # A full-region quad reads the stream banner. Prefer the held card.
+    ordered = sorted(detections, key=area, reverse=True)
+    usable = [item for item in ordered if 0.06 * frame_area <= area(item) <= 0.72 * frame_area]
+    for detection in (usable or ordered)[:3]:
+        warp = _ocr_warp(frame, detection)
+        card_top = warp[: max(1, int(warp.shape[0] * 0.22))]
+        name_band = card_top[:, : max(1, int(card_top.shape[1] * 0.78))]
         card_read = read_scene(name_band)
-        named = catalog_name_in_text(f"{card_read.name_guess}\n{card_read.text}", names) or ""
+        text = f"{card_read.name_guess}\n{card_read.text}"
+        if _overlay_text(text) or "shipping will" in text.casefold():
+            continue
+        named = catalog_name_in_text(text, names, strict=True) or ""
+        if not named:
+            holo = read_holo_name(name_band, fast=True)
+            if not _overlay_text(holo):
+                named = catalog_name_in_text(holo, names, strict=True) or ""
+                if named:
+                    card_read = OcrRead(holo, "", "", named, True)
         if named:
             return named, card_read, "card-top"
+    return "", OcrRead("", "", "", "", False), ""
+
+
+def _prefer_name(card_name: str, scene_name: str) -> str:
+    """Keep the longer printed name when the card read only caught the species."""
+    if card_name and scene_name:
+        card_fold = card_name.casefold()
+        scene_fold = scene_name.casefold()
+        if card_fold in scene_fold and len(scene_fold) > len(card_fold):
+            return scene_name
+        return card_name
+    return card_name or scene_name
+
+
+def _fast_name(frame, detections: list[Detection], names: list[str]) -> tuple[str, OcrRead, str]:
+    """Cheap name read for the watch loop. The card is read before the stream banner."""
+    named, card_read, crop = _card_name(frame, detections, names)
+    scene_read = read_scene(frame)
+    scene_name = catalog_name_in_text(f"{scene_read.name_guess}\n{scene_read.text}", names) or ""
+    chosen = _prefer_name(named, scene_name)
+    if chosen and chosen == named:
+        return chosen, card_read, crop or "card-top"
+    if chosen:
+        return chosen, scene_read, "region"
     return "", scene_read, "region"
+
+
+def _read_frame_number(frame, detections: list[Detection], fast: bool = False) -> OcrRead:
+    height, width = frame.shape[:2]
+    frame_area = float(max(1, height * width))
+
+    def area(detection: Detection) -> float:
+        pts = detection.polygon.reshape(4, 2)
+        return float(cv2.contourArea(pts.astype("float32")))
+
+    ordered = sorted(detections, key=area, reverse=True)
+    usable = [item for item in ordered if 0.06 * frame_area <= area(item) <= 0.85 * frame_area]
+    for detection in (usable or ordered)[: 1 if fast else 2]:
+        strip = read_number_strip(_ocr_warp(frame, detection), fast=fast)
+        if strip.number:
+            return strip
+    return OcrRead("", "", "", "", True)
 
 
 def identify_frame(frame, index: CardIndex, *, ocr: bool = False, fast: bool = False) -> FrameMatch:
@@ -302,11 +384,16 @@ def identify_frame(frame, index: CardIndex, *, ocr: bool = False, fast: bool = F
         if fast:
             named, scene_read, ocr_crop = _fast_name(frame, detections, names)
         else:
-            scene_read = read_scene(frame)
-            named = catalog_name_in_text(f"{scene_read.name_guess}\n{scene_read.text}", names) or ""
-            if named:
+            named, card_read, ocr_crop = _card_name(frame, detections, names)
+            scene_read = card_read if named else read_scene(frame)
+            scene_name = "" if named else (catalog_name_in_text(f"{scene_read.name_guess}\n{scene_read.text}", names) or "")
+            if not named:
+                scene_read = read_scene(frame)
+                scene_name = catalog_name_in_text(f"{scene_read.name_guess}\n{scene_read.text}", names) or ""
+            named = _prefer_name(named, scene_name)
+            if named and not ocr_crop:
                 ocr_crop = "region"
-            else:
+            if not named:
                 band = frame[: max(1, int(frame.shape[0] * 0.15))]
                 band_read = read_scene(band)
                 named = catalog_name_in_text(f"{band_read.name_guess}\n{band_read.text}", names) or ""
@@ -340,12 +427,12 @@ def identify_frame(frame, index: CardIndex, *, ocr: bool = False, fast: bool = F
                         ocr_crop = "region-holo"
                         if named:
                             scene_read = OcrRead(holo, scene_read.number, scene_read.total, named, True, scene_read.set_code)
-                    if not scene_read.number and detections:
-                        strip = read_number_strip(detections[0].warp)
-                        if strip.number:
-                            scene_read.number = strip.number
-                            scene_read.total = strip.total
-                            scene_read.set_code = strip.set_code or scene_read.set_code
+        if not scene_read.number:
+            strip = _read_frame_number(frame, detections, fast=fast)
+            if strip.number and _number_fits(index, named, strip):
+                scene_read.number = strip.number
+                scene_read.total = strip.total
+                scene_read.set_code = strip.set_code or scene_read.set_code
     slab = parse_slab(scene_read.text) if ocr else None
     if slab and slab.name and not named:
         named = catalog_name_in_text(slab.name, names) or ""
@@ -372,10 +459,6 @@ def identify_frame(frame, index: CardIndex, *, ocr: bool = False, fast: bool = F
         current.ocr_crop = ocr_crop or ("quad" if variant_name else "")
         if winner is None or _better(current, winner):
             winner = current
-        if current.ocr_name and current.status == "matched" and current.best and current.best.distance <= 0.45:
-            return current
-        if current.best and current.best.distance < 0.08 and current.status == "matched" and not current.ocr_name:
-            return current
     winner = winner or FrameMatch("no_card", 0.0, None)
     if (
         ocr
@@ -412,12 +495,88 @@ def identify_frame(frame, index: CardIndex, *, ocr: bool = False, fast: bool = F
             winner.best = reranked[0]
             if image_only and winner.status == "no_card":
                 winner.status = "uncertain"
-    if image_only or not fast:
+    if named:
+        winner = _constrain_named_printings(winner, index, scene_read)
+    elif image_only or not fast:
         winner = _rerank_embeddings(winner, index, cache_only=True)
         if image_only and winner.best is not None and winner.status == "no_card":
             winner.status = "uncertain"
             winner.confidence = min(max(winner.confidence, 0.28), 0.45)
     return confirm_named_match(winner, index.all_names() if ocr else None)
+
+
+def _number_fits(index: CardIndex, name: str, strip: OcrRead) -> bool:
+    """Keep a collector number only when the catalog has that printing."""
+    rows = index.rows_matching_number(strip.number, strip.total)
+    if not rows:
+        return False
+    if not name:
+        return True
+    return any(card.name.casefold() == name.casefold() or names_agree(name, card.name) for card in rows)
+
+
+def _constrain_named_printings(match: FrameMatch, index: CardIndex, ocr: OcrRead) -> FrameMatch:
+    """When the name is known, rank only that name's printings."""
+    if not match.ocr_name or match.detection is None:
+        return match
+    pool = index.same_name(match.ocr_name)
+    if not pool:
+        return match
+    features = compute_features(match.detection.warp)
+    pairs = index.distance_for_ids(features, {card.id for card in pool})
+    if not pairs:
+        return match
+    ranked = [Candidate(card, dist) for card, dist in pairs]
+    from .artwork import rerank_by_artwork
+
+    artwork = rerank_by_artwork(match.detection.warp, ranked, cache_only=True)
+    if artwork:
+        ranked = artwork
+    ranked = _clip_named(match.detection.warp, ranked)
+    if ocr.number or match.ocr_number:
+        number = match.ocr_number or ocr.number
+        hit = [item for item in ranked if numbers_match(item.card.number, number)]
+        if ocr.total.isdigit():
+            exact = [item for item in hit if str(item.card.printed_total) == str(int(ocr.total))]
+            if exact:
+                hit = exact
+        if hit:
+            rest = [item for item in ranked if item.card.id not in {row.card.id for row in hit}]
+            ranked = hit + rest
+    match.alternatives = ranked[:8]
+    match.best = ranked[0]
+    match.ocr_name = match.ocr_name
+    if match.best.card.name.casefold() != match.ocr_name.casefold():
+        match.status = "uncertain"
+    return match
+
+
+def _clip_named(warp, candidates: list[Candidate]) -> list[Candidate]:
+    from .embed import card_embedding, embed_bgr, model_path
+
+    if not candidates or not model_path().is_file():
+        return candidates
+    query = embed_bgr(warp)
+    if query is None:
+        return candidates
+    rescored = []
+    any_vector = False
+    for candidate in candidates:
+        vector = card_embedding(
+            candidate.card.id,
+            candidate.card.image_small or candidate.card.image_large,
+            cache_only=True,
+        )
+        if vector is None:
+            rescored.append(candidate)
+            continue
+        any_vector = True
+        similarity = float(np.dot(query, vector))
+        rescored.append(Candidate(candidate.card, max(0.0, 1.0 - similarity)))
+    if not any_vector:
+        return candidates
+    rescored.sort(key=lambda item: item.distance)
+    return rescored
 
 
 def confirm_named_match(match: FrameMatch, names: list[str] | None = None) -> FrameMatch:
@@ -464,16 +623,31 @@ def _rerank_embeddings(match: FrameMatch, index: CardIndex | None = None, *, cac
     best = rescored[0]
     match.alternatives = rescored[:8]
     match.best = best
-    # A weak CLIP score on the hash short list is not enough. Search the
-    # embeddings already computed for the catalog.
+    # A name read must not drift to another Pokémon. Catalog CLIP is only for
+    # a nameless frame, and only when one printing is clearly ahead.
+    if match.ocr_name:
+        kept = [item for item in rescored if item.card.name.casefold() == match.ocr_name.casefold()]
+        if kept:
+            match.alternatives = kept[:8]
+            match.best = kept[0]
+        return match
     if best.distance > 0.28 or not match.ocr_name:
         wider = _clip_catalog(query, index)
-        if wider:
+        if wider and _clip_confident(wider):
             match.alternatives = wider
             match.best = wider[0]
             if match.status == "no_card":
                 match.status = "uncertain"
     return match
+
+
+def _clip_confident(wider: list[Candidate]) -> bool:
+    """Reject the recurring mid-distance CLIP bucket on stream frames."""
+    if not wider:
+        return False
+    best = wider[0].distance
+    second = wider[1].distance if len(wider) > 1 else best + 1.0
+    return best <= 0.16 and (second - best) >= 0.03
 
 
 def _clip_catalog(query, index: CardIndex | None) -> list[Candidate]:
@@ -570,6 +744,20 @@ class WatchSession:
         self.leader_since = 0.0
         self.pending_id = None
 
+    def _forget_candidates(self) -> None:
+        self.scores.clear()
+        self.distances.clear()
+        self.cards.clear()
+        self.locked_id = None
+        self.locked_confidence = 0.0
+        self.shown_name = ""
+        self.challenger = 0
+        self.number_votes.clear()
+        self.total_votes.clear()
+        self.code_votes.clear()
+        self.pending_id = None
+        self.leader_since = 0.0
+
     def push(self, frame, index: CardIndex, *, ocr: bool = False, force: bool = False, fast: bool = False) -> tuple[FrameMatch, str]:
         match = identify_frame(frame, index, ocr=ocr or force, fast=fast and not force)
         sharp = sharpness(frame)
@@ -589,23 +777,25 @@ class WatchSession:
             self.locked_confidence = 0.0
             self.held = None
             return match, "hold"
-        if not self._same_card(match):
-            self.scores.clear()
-            self.locked_id = None
-            self.shown_name = ""
-            self.challenger = 0
-            self.number_votes.clear()
-            self.total_votes.clear()
-            self.code_votes.clear()
+        locked_name = ""
+        if self.locked_id and self.locked_id in self.cards:
+            locked_name = self.cards[self.locked_id].name
+        name_changed = bool(match.ocr_name and self.shown_name and not _name_agrees(match.ocr_name, self.shown_name))
+        card_changed = bool(
+            locked_name
+            and match.best is not None
+            and match.best.card.name.casefold() != locked_name.casefold()
+            and (not match.ocr_name or not _name_agrees(match.ocr_name, locked_name))
+        )
+        if not self._same_card(match) or name_changed or card_changed:
+            self._forget_candidates()
+            if name_changed:
+                self.shown_name = match.ocr_name
+            elif card_changed:
+                self.shown_name = match.ocr_name or ""
         self._polygon = None if match.detection is None else match.detection.polygon
         self.misses = 0
-        if match.ocr_name and self.shown_name and not _name_agrees(match.ocr_name, self.shown_name):
-            self.scores.clear()
-            self.locked_id = None
-            self.challenger = 0
-            self.number_votes.clear()
-            self.total_votes.clear()
-            self.code_votes.clear()
+        if match.ocr_name and not self.shown_name:
             self.shown_name = match.ocr_name
         elif match.ocr_name and not self.shown_name:
             self.shown_name = match.ocr_name
@@ -724,9 +914,20 @@ class WatchSession:
         set_hit = bool(match.best) and match.best.card.set_id == card.set_id and number_hit
         signals = _signal_text(name_hit, number_hit, set_hit, image_hit)
         agreed = sum(1 for flag in (name_hit, number_hit, set_hit, image_hit) if flag)
+        held_same = (
+            self.held is not None
+            and self.held.best is not None
+            and self.held.best.card.id == card.id
+            and self.held.status == "matched"
+        )
+        contradicted = bool(match.ocr_name) and not _name_agrees(match.ocr_name, card.name)
         if (match.status == "matched" and name_hit) or (agreed >= 2 and number_hit):
             status = "matched"
             confidence = max(match.confidence, 0.72)
+        elif held_same and not contradicted:
+            # The same locked card must not fall from matched to uncertain at 0.00.
+            status = "matched"
+            confidence = max(match.confidence, self.held.confidence, 0.72)
         elif name_hit or image_hit:
             status = "uncertain"
             confidence = match.confidence or 0.45

@@ -50,6 +50,8 @@ class StableTests(unittest.TestCase):
         self.assertEqual(parse_collector("SVP 123"), ("SVP123", "", "SVP"))
         self.assertEqual(parse_collector("SWSH045"), ("SWSH45", "", ""))
         self.assertEqual(parse_collector("no number"), ("", "", ""))
+        self.assertEqual(parse_collector("9 / TARY"), ("", "", ""))
+        self.assertEqual(parse_collector("112/113"), ("112", "113", ""))
 
     def test_highlight_stays_through_jitter_and_blur(self):
         session = WatchSession()
@@ -81,6 +83,24 @@ class StableTests(unittest.TestCase):
             sharpness=120,
         )
         self.assertEqual(match.best.card.id, "ex10-100")
+
+    def test_identical_frames_keep_a_confident_match(self):
+        session = WatchSession()
+        shown = None
+        for _ in range(3):
+            first = frame(A, B, 0.18)
+            first.status = "matched"
+            first.confidence = 0.8
+            shown, _event = session.consider(first, sharpness=140, force=True)
+        again = frame(A, B, 0.18)
+        again.status = "uncertain"
+        again.confidence = 0.0
+        again.ocr_name = ""
+        held, _event = session.consider(again, sharpness=140, force=True)
+        self.assertEqual(held.best.card.id, "sv8pt5-40")
+        self.assertEqual(held.status, "matched")
+        self.assertGreaterEqual(held.confidence, 0.72)
+        self.assertEqual(shown.best.card.id, held.best.card.id)
 
     def test_a_far_jump_is_a_different_card(self):
         session = WatchSession()

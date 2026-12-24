@@ -50,18 +50,34 @@ def inset_polygon(polygon: np.ndarray, fraction: float) -> np.ndarray:
     return center + (pts - center) * (1.0 - fraction)
 
 
-def warp_quad(image: np.ndarray, quad: np.ndarray) -> np.ndarray | None:
+OCR_MIN_HEIGHT = 600
+
+
+def warp_quad(image: np.ndarray, quad: np.ndarray, out_h: int | None = None) -> np.ndarray | None:
     src = _order_quad(quad)
     width = float(np.linalg.norm(src[1] - src[0]))
     height = float(np.linalg.norm(src[3] - src[0]))
     if width < 24 or height < 32:
         return None
+    if out_h is None:
+        out_w, out_h = CANON_W, CANON_H
+    else:
+        out_h = max(int(out_h), 32)
+        out_w = max(24, int(round(out_h * (CANON_W / CANON_H))))
     dst = np.array(
-        [[0, 0], [CANON_W - 1, 0], [CANON_W - 1, CANON_H - 1], [0, CANON_H - 1]],
+        [[0, 0], [out_w - 1, 0], [out_w - 1, out_h - 1], [0, out_h - 1]],
         dtype=np.float32,
     )
     matrix = cv2.getPerspectiveTransform(src, dst)
-    return cv2.warpPerspective(image, matrix, (CANON_W, CANON_H))
+    interp = cv2.INTER_CUBIC if height < out_h else cv2.INTER_AREA
+    return cv2.warpPerspective(image, matrix, (out_w, out_h), flags=interp)
+
+
+def warp_quad_for_ocr(image: np.ndarray, quad: np.ndarray) -> np.ndarray | None:
+    """Straighten a card at least 600 px tall so a small stream quad can be read."""
+    src = _order_quad(quad)
+    height = float(np.linalg.norm(src[3] - src[0]))
+    return warp_quad(image, quad, out_h=max(OCR_MIN_HEIGHT, int(round(height))))
 
 
 def _aspect_score(width: float, height: float) -> float:

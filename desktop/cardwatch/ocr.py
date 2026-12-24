@@ -18,6 +18,33 @@ from .features import crop_frac
 _NUMBER = re.compile(r"\b([A-Z]{0,4}\d{1,3})\s*/\s*(\d{1,3}|[A-Z]{1,4})\b", re.I)
 _PROMO = re.compile(r"\b(SVP|SWSH|TG|GG|SV)\s*0*(\d{1,3})\b", re.I)
 _WORD = re.compile(r"[A-Za-z][A-Za-z'’-]{2,}")
+# Whatnot banners. "seller" fuzzy-matches Shellder and "will" is the trainer Will.
+_OVERLAY_STOP = {
+    "seller",
+    "will",
+    "shipping",
+    "tariffs",
+    "tariff",
+    "country",
+    "fees",
+    "fee",
+    "deliver",
+    "delivery",
+    "because",
+    "additional",
+    "prior",
+    "expensive",
+    "ships",
+    "another",
+    "apply",
+}
+_OVERLAY_PHRASES = (
+    "ships from another country",
+    "additional tariffs",
+    "fees will apply",
+    "shipping will be more expensive",
+    "prior to delivery",
+)
 
 # Printed set codes that are not the catalog id. Used only when the bottom strip is legible.
 SET_CODES = {
@@ -123,9 +150,22 @@ def _fold_card_name(name: str) -> str:
     return re.sub(r"[^a-z0-9]", "", (name or "").casefold())
 
 
-def catalog_name_in_text(text: str, names: list[str]) -> str | None:
+def _overlay_text(text: str) -> bool:
+    folded = re.sub(r"[^a-z0-9]+", " ", (text or "").casefold())
+    return any(phrase in folded for phrase in _OVERLAY_PHRASES)
+
+
+def catalog_name_in_text(text: str, names: list[str], strict: bool = False) -> str | None:
     """Longest catalog name that the OCR text actually contains, with a one-edit fallback."""
     folded = re.sub(r"[^a-z0-9]+", " ", (text or "").casefold()).strip()
+    if not folded:
+        return None
+    overlay = _overlay_text(text)
+    words = folded.split()
+    # Drop banner words only when the read is the shipping notice, not a card named Will.
+    if overlay or len(words) > 6:
+        words = [word for word in words if word not in _OVERLAY_STOP]
+    folded = " ".join(words)
     if not folded:
         return None
     padded = f" {folded} "
@@ -133,8 +173,21 @@ def catalog_name_in_text(text: str, names: list[str]) -> str | None:
     best: str | None = None
     for name in names:
         token = re.sub(r"[^a-z0-9]+", " ", name.casefold()).strip()
+        compact_token = re.sub(r"[^a-z0-9]", "", token)
         if len(token) < 4:
             continue
+        # "will" and "seller" are banner words unless the read is just the card name.
+        if compact_token in _OVERLAY_STOP and overlay:
+            continue
+        if compact_token in _OVERLAY_STOP and folded != token and not folded.startswith(token + " "):
+            continue
+        # A banner sentence is not a card name. Short names must stand alone.
+        if len(compact_token) <= 4 and overlay:
+            continue
+        if len(compact_token) <= 4 and len(words) > 3 and f" {token} " in padded:
+            line_hit = any(re.sub(r"[^a-z0-9]+", " ", line.casefold()).strip() == token for line in (text or "").splitlines())
+            if not line_hit:
+                continue
         if f" {token} " in padded and (best is None or len(token) > len(best)):
             best = name
     if best is None:
@@ -153,11 +206,14 @@ def catalog_name_in_text(text: str, names: list[str]) -> str | None:
         for word in ocr_tokens:
             if _edit_distance(word, token) <= 1 and (best is None or len(token) > len(_fold_card_name(best))):
                 best = name
+    if strict:
+        return best
     # Holo and GX banners often drop a letter or glue the suffix on.
     from difflib import SequenceMatcher
 
     words = folded.split()
     chunks = words + [words[i] + words[i + 1] for i in range(len(words) - 1)]
+    chunks = [chunk for chunk in chunks if chunk not in _OVERLAY_STOP and not any(stop in chunk and len(chunk) <= len(stop) + 2 for stop in _OVERLAY_STOP)]
     fuzzy = None
     fuzzy_len = 0
     fuzzy_score = 0.0
@@ -277,8 +333,61 @@ def sharpness(bgr: np.ndarray) -> float:
     return float(cv2.Laplacian(small, cv2.CV_64F).var())
 
 
-def read_number_strip(bgr: np.ndarray) -> OcrRead:
-    """OCR the bottom corners, where modern cards print 040/131 and the set code."""
+def upscale_for_ocr(bgr: np.ndarray, min_height: int = 600) -> np.ndarray:
+    """Small stream quads need more pixels before the name and number reads."""
+    if bgr is None or bgr.size == 0:
+        return bgr
+    height, width = bgr.shape[:2]
+    if height >= min_height:
+        return bgr
+    scale = min_height / float(height)
+    return cv2.resize(
+        bgr,
+        (max(1, int(round(width * scale))), min_height),
+        interpolation=cv2.INTER_CUBIC,
+    )
+
+
+def _tighten_card(bgr: np.ndarray) -> np.ndarray:
+    """Crop to the yellow or silver border when the saved warp still has table around it."""
+    from .detect import outer_border_quad, warp_quad_for_ocr
+
+    quad = outer_border_quad(bgr)
+    if quad is None:
+        return bgr
+    height, width = bgr.shape[:2]
+    xs = quad[:, 0]
+    ys = quad[:, 1]
+    # A border that already touches the frame is the card. Re-cropping it clips the number.
+    if xs.min() <= 3 or ys.min() <= 3 or xs.max() >= width - 4 or ys.max() >= height - 4:
+        return bgr
+    area = max(1.0, float((xs.max() - xs.min()) * (ys.max() - ys.min())))
+    if area < 0.18 * width * height or area > 0.98 * width * height:
+        return bgr
+    warped = warp_quad_for_ocr(bgr, quad)
+    return warped if warped is not None else bgr
+
+
+def _number_variants(gray: np.ndarray) -> list[np.ndarray]:
+    large = gray
+    if large.shape[0] < 48:
+        large = cv2.resize(large, None, fx=6.0, fy=6.0, interpolation=cv2.INTER_CUBIC)
+    elif large.shape[0] < 90:
+        large = cv2.resize(large, None, fx=3.0, fy=3.0, interpolation=cv2.INTER_CUBIC)
+    large = cv2.normalize(large, None, 0, 255, cv2.NORM_MINMAX)
+    variants = []
+    for threshold in (70, 85, 100, 120, 140, 160):
+        dark = np.where(large < threshold, 0, 255).astype(np.uint8)
+        variants.append(dark)
+        variants.append(cv2.bitwise_not(dark))
+    binary = cv2.threshold(large, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1]
+    variants.append(binary)
+    variants.append(cv2.bitwise_not(binary))
+    return variants
+
+
+def read_number_strip(bgr: np.ndarray, fast: bool = False) -> OcrRead:
+    """OCR the bottom corners, where cards print 040/131, 112/113, or SWSH236."""
     command = tesseract_command()
     if not command:
         return OcrRead("", "", "", "", False)
@@ -287,33 +396,104 @@ def read_number_strip(bgr: np.ndarray) -> OcrRead:
     except ImportError:
         return OcrRead("", "", "", "", False)
     pytesseract.pytesseract.tesseract_cmd = command
+    card = upscale_for_ocr(_tighten_card(bgr))
+    # Vintage numbers sit on the right. Modern numbers and promo codes sit on the left.
     strips = [
-        crop_frac(bgr, (0.64, 0.915, 0.28, 0.07)),
-        crop_frac(bgr, (0.62, 0.90, 0.34, 0.09)),
-        crop_frac(bgr, (0.02, 0.90, 0.32, 0.09)),
-        crop_frac(bgr, (0.02, 0.84, 0.62, 0.15)),
+        crop_frac(card, (0.64, 0.915, 0.28, 0.07)),
+        crop_frac(card, (0.62, 0.90, 0.34, 0.09)),
+        crop_frac(card, (0.02, 0.90, 0.36, 0.09)),
+        crop_frac(card, (0.02, 0.84, 0.55, 0.15)),
+        crop_frac(card, (0.55, 0.84, 0.43, 0.15)),
     ]
-    config = "--psm 7 -c tessedit_char_whitelist=0123456789/"
+    configs = (
+        "--psm 7 -c tessedit_char_whitelist=0123456789/",
+        "--psm 6 -c tessedit_char_whitelist=0123456789/",
+        "--psm 7 -c tessedit_char_whitelist=0123456789/ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+    )
+    votes: dict[tuple[str, str, str], int] = {}
     texts = []
-    for strip in strips:
-        if strip.size == 0:
-            continue
+    saw_parse = False
+
+    def consider(text: str) -> OcrRead | None:
+        if not text or not text.strip():
+            return None
+        texts.append(text)
+        number, total, code = parse_collector(text)
+        if not number:
+            return None
+        if not (total.isdigit() or number[:1].isalpha()):
+            return None
+        nonlocal saw_parse
+        saw_parse = True
+        key = (number, total, code)
+        votes[key] = votes.get(key, 0) + 1
+        if votes[key] >= 2:
+            packed = _pack_ocr("", "\n".join(texts))
+            packed.number = number
+            packed.total = total
+            packed.set_code = code or packed.set_code
+            return packed
+        return None
+
+    def scan(strip, thresholds, use_configs) -> OcrRead | None:
+        if strip is None or strip.size == 0:
+            return None
         gray = cv2.cvtColor(strip, cv2.COLOR_BGR2GRAY) if strip.ndim == 3 else strip
         large = cv2.resize(gray, None, fx=6.0, fy=6.0, interpolation=cv2.INTER_CUBIC)
-        for threshold in (70, 85, 100, 120):
+        for threshold in thresholds:
             dark = np.where(large < threshold, 0, 255).astype(np.uint8)
-            try:
-                texts.append(pytesseract.image_to_string(dark, config=config))
-                texts.append(pytesseract.image_to_string(dark, config="--psm 6 -c tessedit_char_whitelist=0123456789/"))
-            except Exception:
-                continue
+            for image in (dark, cv2.bitwise_not(dark)):
+                for config in use_configs:
+                    try:
+                        hit = consider(pytesseract.image_to_string(image, config=config))
+                    except Exception:
+                        continue
+                    if hit is not None:
+                        return hit
         binary = cv2.threshold(large, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1]
-        try:
-            texts.append(pytesseract.image_to_string(binary, config=config))
-            texts.append(pytesseract.image_to_string(cv2.bitwise_not(binary), config=config))
-        except Exception:
-            continue
-    return _pack_ocr("", "\n".join(texts))
+        for image in (binary, cv2.bitwise_not(binary)):
+            for config in use_configs:
+                try:
+                    hit = consider(pytesseract.image_to_string(image, config=config))
+                except Exception:
+                    continue
+                if hit is not None:
+                    return hit
+        return None
+
+    # The thresholds that read a clean card. Both bottom corners, then stop if nothing parsed.
+    proven = (configs[0], configs[1], configs[2])
+    corner_thresholds = (85, 120) if fast else (70, 85, 100, 120)
+    corner_configs = (configs[0], configs[2]) if fast else proven
+    for strip in (strips[0], strips[1], strips[2]):
+        hit = scan(strip, corner_thresholds, corner_configs)
+        if hit is not None:
+            return hit
+    if fast or not saw_parse:
+        packed = _pack_ocr("", "\n".join(texts))
+        packed.number = ""
+        packed.total = ""
+        if votes:
+            number, total, code = max(votes, key=lambda key: (votes[key], len(key[1]), len(key[0])))
+            if votes[(number, total, code)] >= 2:
+                packed.number = number
+                packed.total = total
+                packed.set_code = code or packed.set_code
+        return packed
+    for strip in strips:
+        hit = scan(strip, (140, 160), configs)
+        if hit is not None:
+            return hit
+    packed = _pack_ocr("", "\n".join(texts))
+    packed.number = ""
+    packed.total = ""
+    if votes:
+        number, total, code = max(votes, key=lambda key: (votes[key], len(key[1]), len(key[0])))
+        if votes[(number, total, code)] >= 2:
+            packed.number = number
+            packed.total = total
+            packed.set_code = code or packed.set_code
+    return packed
 
 
 def read_card(bgr: np.ndarray) -> OcrRead:
@@ -341,8 +521,23 @@ def read_card(bgr: np.ndarray) -> OcrRead:
     return packed
 
 
+def _normalize_number_text(text: str) -> str:
+    """Fix digit lookalikes only inside collector-like tokens."""
+    raw = text or ""
+
+    def fix(token: str) -> str:
+        table = str.maketrans({"O": "0", "o": "0", "I": "1", "l": "1", "S": "5", "Z": "2"})
+        # Leave set codes such as SWSH236 alone. Only repair mostly-numeric tokens.
+        if re.fullmatch(r"[0-9OolISZ/]+", token):
+            return token.translate(table)
+        return token
+
+    return " ".join(fix(part) for part in re.split(r"(\s+)", raw))
+
+
 def parse_collector(text: str) -> tuple[str, str, str]:
     """Return (number, printed total, set code) from a bottom-strip reading."""
+    text = _normalize_number_text(text)
     found = list(_NUMBER.finditer(text or ""))
     number = ""
     total = ""
@@ -351,7 +546,18 @@ def parse_collector(text: str) -> tuple[str, str, str]:
         for match in found:
             key = (match.group(1).upper(), match.group(2).upper())
             counts[key] = counts.get(key, 0) + 1
-        number, total = max(counts, key=lambda key: (counts[key], len(key[1]), len(key[0])))
+        plausible = []
+        for key, count in counts.items():
+            total_key = key[1]
+            if total_key.isdigit() and not (10 <= int(total_key) <= 400):
+                continue
+            if not total_key.isdigit() and not total_key.startswith(("TG", "GG")):
+                continue
+            plausible.append((count, len(key[1]), len(key[0]), key))
+        if not plausible:
+            number, total = "", ""
+        else:
+            number, total = max(plausible)[3]
         if number.isdigit():
             number = str(int(number))
         if total.isdigit():

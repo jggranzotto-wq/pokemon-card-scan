@@ -14,6 +14,17 @@ class RecognizeTests(unittest.TestCase):
         self.assertEqual(catalog_name_in_text("Sylveon\nEvolves from Eevee", names), "Sylveon")
         self.assertIsNone(catalog_name_in_text("Magical Shot 100", names))
 
+    def test_stream_banner_is_not_a_card_name(self):
+        names = ["Shellder", "Will", "Dark Charmeleon", "Ninetales"]
+        banner = (
+            "Shipping will be more expensive\n"
+            "Because this seller ships from another country, additional tariffs "
+            "and fees will apply prior to delivery"
+        )
+        self.assertIsNone(catalog_name_in_text(banner, names))
+        self.assertEqual(catalog_name_in_text("Will", names), "Will")
+        self.assertEqual(catalog_name_in_text("Dark Charmeleon 50 HP", names), "Dark Charmeleon")
+
     def test_number_normalization(self):
         self.assertTrue(numbers_match("004", "4"))
         self.assertTrue(numbers_match("SV049", "49"))
