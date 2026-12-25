@@ -43,6 +43,7 @@ LOCK_MARGIN = 0.045
 class Candidate:
     card: CatalogCard
     distance: float
+    label: str = ""
 
 
 @dataclass
@@ -502,7 +503,118 @@ def identify_frame(frame, index: CardIndex, *, ocr: bool = False, fast: bool = F
         if image_only and winner.best is not None and winner.status == "no_card":
             winner.status = "uncertain"
             winner.confidence = min(max(winner.confidence, 0.28), 0.45)
-    return confirm_named_match(winner, index.all_names() if ocr else None)
+    local = confirm_named_match(winner, index.all_names() if ocr else None)
+    return apply_gemini_match(frame, index, local)
+
+
+def _language_ok(card: CatalogCard, language: str) -> bool:
+    card_language = (getattr(card, "language", "") or "en").casefold()
+    if language == "ja":
+        return card_language == "ja"
+    if language == "zh":
+        return card_language in {"zh", "zh-cn", "zh-tw"}
+    if language == "en":
+        return card_language in {"", "en"}
+    return True
+
+
+def map_vision_card(index: CardIndex, vision) -> CatalogCard | None:
+    """Map a Gemini reading onto one catalog printing."""
+    from .ocr import parse_collector
+
+    name = (vision.name or "").strip()
+    if not name:
+        return None
+    number, total, _code = parse_collector(vision.collector_number or "")
+    if not number:
+        raw = (vision.collector_number or "").split("/", 1)[0].strip()
+        number = raw
+    query = " ".join(part for part in (name, vision.set_name, number) if part)
+    hits = index.search_text(query, limit=12)
+    if not hits:
+        hits = [card for card in index.same_name(name)]
+    language = (vision.language or "").strip().casefold()
+    filtered = [card for card in hits if _language_ok(card, language)]
+    if language in {"ja", "zh"} and not filtered:
+        return None
+    pool = filtered or hits
+    if number:
+        numbered = [card for card in pool if numbers_match(card.number, number)]
+        if total.isdigit():
+            exact = [card for card in numbered if str(card.printed_total) == str(int(total))]
+            if exact:
+                numbered = exact
+        if numbered:
+            pool = numbered
+    set_name = (vision.set_name or "").casefold()
+    if set_name:
+        named_set = [
+            card
+            for card in pool
+            if set_name in (card.set_name or "").casefold() or set_name in (card.set_id or "").casefold()
+        ]
+        if named_set:
+            pool = named_set
+    name_hits = [card for card in pool if names_agree(name, card.name) or card.name.casefold() == name.casefold()]
+    if name_hits:
+        pool = name_hits
+    return pool[0] if pool else None
+
+
+def _same_printing(left: CatalogCard | None, right: CatalogCard | None) -> bool:
+    if left is None or right is None:
+        return False
+    if left.id == right.id:
+        return True
+    return names_agree(left.name, right.name) and numbers_match(left.number, right.number) and left.set_id == right.set_id
+
+
+def apply_gemini_match(frame, index: CardIndex, local: FrameMatch) -> FrameMatch:
+    """Cross-check the local match with Gemini. Any Gemini failure keeps the local result."""
+    from .gemini import gemini_key, read_card_vision
+
+    if not gemini_key() or local.detection is None:
+        return local
+    vision = read_card_vision(local.detection.warp, frame)
+    if vision is None or not vision.name:
+        return local
+    mapped = map_vision_card(index, vision)
+    if mapped is None:
+        return local
+    local_card = local.best.card if local.best is not None else None
+    ocr_agrees = bool(local.ocr_name) and names_agree(local.ocr_name, mapped.name)
+    number_agrees = bool(local.ocr_number) and numbers_match(mapped.number, local.ocr_number)
+    if _same_printing(local_card, mapped) or (ocr_agrees and (number_agrees or not local.ocr_number) and _same_printing(local_card, mapped)):
+        local.best = Candidate(mapped, 0.05, "Gemini")
+        local.status = "matched"
+        local.confidence = max(local.confidence, 0.9)
+        local.note = "Gemini and the local read agree."
+        if vision.edition_note:
+            local.note = f"{local.note} {vision.edition_note}"
+        return local
+    if local_card is not None and names_agree(local_card.name, mapped.name) and numbers_match(local_card.number, mapped.number):
+        local.best = Candidate(mapped, 0.05, "Gemini")
+        local.status = "matched"
+        local.confidence = max(local.confidence, 0.88)
+        local.note = "Gemini and the local read agree."
+        return local
+    rows = [Candidate(mapped, 0.04, "Gemini")]
+    seen = {mapped.id}
+    for candidate in [local.best, *local.alternatives]:
+        if candidate is None or candidate.card.id in seen:
+            continue
+        rows.append(Candidate(candidate.card, candidate.distance, "Local"))
+        seen.add(candidate.card.id)
+        if len(rows) >= 3:
+            break
+    local.best = rows[0]
+    local.alternatives = rows
+    local.status = "uncertain"
+    local.confidence = min(max(local.confidence, 0.45), 0.62)
+    local.note = f"Gemini pick: {mapped.name} · {mapped.set_name} · {mapped.printed_number}"
+    if vision.edition_note:
+        local.note = f"{local.note} · {vision.edition_note}"
+    return local
 
 
 def _number_fits(index: CardIndex, name: str, strip: OcrRead) -> bool:
@@ -768,6 +880,11 @@ class WatchSession:
 
     def consider(self, match: FrameMatch, *, sharpness: float = 100.0, force: bool = False) -> tuple[FrameMatch, str]:
         self.history.append(match)
+        if match.note.startswith("Gemini"):
+            self.held = match
+            self.held_at = time.monotonic()
+            self.misses = 0
+            return match, "hold"
         if match.best is None or match.status == "no_card":
             self.misses += 1
             # A blank or full-region frame must not wipe a card that just matched.

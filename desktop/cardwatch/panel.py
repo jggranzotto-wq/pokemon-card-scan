@@ -571,7 +571,8 @@ class PricePanel(QWidget):
             price = _market_label(card)
             tail = f"  {price}" if price else ""
             badge = {"en": "EN", "ja": "JP", "zh-tw": "CN", "zh-cn": "CN"}.get(getattr(card, "language", "en") or "en", "EN")
-            self._add_row(card, f"{prefix}{badge} {percent}%  {card.name} · {card.set_name} · {card.printed_number}{tail}")
+            source = f"{candidate.label} · " if getattr(candidate, "label", "") else ""
+            self._add_row(card, f"{prefix}{source}{badge} {percent}%  {card.name} · {card.set_name} · {card.printed_number}{tail}")
         self._queue_visible_thumbs()
 
     def _add_row(self, card: CatalogCard, label: str) -> None:

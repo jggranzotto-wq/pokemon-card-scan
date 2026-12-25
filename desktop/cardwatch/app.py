@@ -172,6 +172,7 @@ class SettingsDialog(QDialog):
             form.addRow(label, edit)
         form.addRow(self.save_capture)
         form.addRow(QLabel("Keys stay in your user config or environment. They are not written into the app."))
+        form.addRow(QLabel("Gemini vision uses GEMINI_API_KEY or gemini_api_key in config.json."))
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
@@ -271,6 +272,9 @@ class MainWindow(QMainWindow):
         self.panel.add_clicked.connect(self._add_to_collection)
 
         self.catalog_label = QLabel(self._catalog_text())
+        from .gemini import ai_match_status
+
+        self.ai_label = QLabel(ai_match_status())
         self.watch_button = QPushButton("Start watching")
         self.watch_button.clicked.connect(self._toggle)
         self.region_button = QPushButton("Select region")
@@ -322,6 +326,7 @@ class MainWindow(QMainWindow):
         left_layout.setSpacing(6)
         left_layout.addLayout(bar)
         left_layout.addWidget(self.catalog_label)
+        left_layout.addWidget(self.ai_label)
         left_layout.addWidget(self.quick)
         left_layout.addWidget(self.preview, 3)
         left_layout.addWidget(self.panel.candidate_panel, 2)
@@ -896,6 +901,9 @@ class MainWindow(QMainWindow):
             return
         save_config(dialog.values())
         self.config = load_config()
+        from .gemini import ai_match_status
+
+        self.ai_label.setText(ai_match_status())
         self._refresh_fx()
         if self.panel.card is not None:
             self._queue_collectr(self.panel.card, self.panel.grade_text())

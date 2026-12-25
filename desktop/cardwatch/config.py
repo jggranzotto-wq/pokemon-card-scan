@@ -15,6 +15,7 @@ ENV_KEYS = {
     "collection_api_origin": "CARDWATCH_API_ORIGIN",
     "collection_password": "COLLECTION_PASSWORD",
     "usd_cad_rate": "USD_CAD_RATE",
+    "gemini_api_key": "GEMINI_API_KEY",
 }
 
 DEFAULTS = {
@@ -36,6 +37,7 @@ DEFAULTS = {
     "hotkey_unlock": "F10",
     "catalog_languages": "en,ja,zh-tw,zh-cn",
     "edition": "unlimited",
+    "gemini_api_key": "",
 }
 
 
