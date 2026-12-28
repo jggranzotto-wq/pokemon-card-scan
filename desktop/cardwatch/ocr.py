@@ -602,9 +602,9 @@ def _number_keys(value: str) -> set[str]:
     keys = {raw}
     if raw.isdigit():
         keys.add(str(int(raw)))
-    else:
-        match = re.match(r"([A-Z]+?)0*(\d+)$", raw)
-        if match:
-            keys.add(f"{match.group(1)}{int(match.group(2))}")
-            keys.add(str(int(match.group(2))))
+        return keys
+    # Keep the letter prefix. SV44 is not card 44, and SM210 is not card 210.
+    match = re.match(r"([A-Z]+)0*(\d+)$", raw)
+    if match:
+        keys.add(f"{match.group(1)}{int(match.group(2))}")
     return keys

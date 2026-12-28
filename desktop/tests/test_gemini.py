@@ -74,6 +74,37 @@ class GeminiTests(unittest.TestCase):
         self.assertIsNotNone(card)
         self.assertEqual(card.id, "base1-4")
 
+    def test_sv_prefix_does_not_lock_hidden_fates_44(self):
+        promo = np.full((560, 400, 3), 20, np.uint8)
+        promo[60:300, 30:370] = (30, 40, 200)
+        hidden = np.full((560, 400, 3), 180, np.uint8)
+        cards = [
+            _card("sm115-44", "Moltres & Zapdos & Articuno GX", "44", "68", "Hidden Fates"),
+            _card("smp-SM210", "Moltres & Zapdos & Articuno GX", "SM210", "", "SM Black Star Promos"),
+        ]
+        index = CardIndex(cards, [compute_features(hidden), compute_features(promo)])
+        detection = Detection(warp=promo, polygon=np.zeros((4, 2), np.float32), score=1.0)
+        vision = VisionRead(
+            "Moltres & Zapdos & Articuno GX",
+            "Hidden Fates",
+            "SV44/SV94",
+            "en",
+            "",
+            0.99,
+            True,
+        )
+        with patch("cardwatch.gemini.gemini_key", return_value="test-key"), patch(
+            "cardwatch.gemini.read_card_vision", return_value=vision
+        ), patch("cardwatch.gemini.choose_printing", return_value=""):
+            from cardwatch.identify import _gemini_first
+
+            matched = _gemini_first(promo, index, [detection])
+        self.assertIsNotNone(matched)
+        self.assertIsNotNone(matched.best)
+        self.assertNotEqual(matched.best.card.id, "sm115-44")
+        self.assertEqual(matched.best.card.id, "smp-SM210")
+        self.assertGreaterEqual(len(matched.alternatives), 2)
+
     def test_confident_gemini_name_does_not_lock_a_different_ocr_name(self):
         kecleon = np.full((560, 400, 3), 30, np.uint8)
         kecleon[80:280, 40:360] = (20, 180, 40)

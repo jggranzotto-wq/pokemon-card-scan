@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from pathlib import Path
 
 import cv2
@@ -46,6 +47,7 @@ def ensure_model(progress=None) -> Path | None:
 
 
 _warm_started = False
+_vectors: dict[str, np.ndarray] = {}
 
 
 def warm_embeddings(index=None) -> None:
@@ -62,6 +64,10 @@ def warm_embeddings(index=None) -> None:
         for card in index.cards:
             path = embedding_cache_path(card.id)
             if path.is_file():
+                try:
+                    _vectors[card.id] = np.load(path)
+                except Exception:
+                    pass
                 continue
             from .artwork import load_art
 
@@ -72,7 +78,9 @@ def warm_embeddings(index=None) -> None:
             if vector is None:
                 continue
             np.save(path, vector)
+            _vectors[card.id] = vector
             built += 1
+            time.sleep(0.01)
         log.info("warmup finish built=%s", built)
     except Exception:
         log.exception("warmup finish reason=error")
@@ -136,9 +144,14 @@ def embedding_cache_path(card_id: str) -> Path:
 
 
 def card_embedding(card_id: str, image_url: str, *, cache_only: bool = False) -> np.ndarray | None:
+    cached = _vectors.get(card_id)
+    if cached is not None:
+        return cached
     path = embedding_cache_path(card_id)
     if path.is_file():
-        return np.load(path)
+        vector = np.load(path)
+        _vectors[card_id] = vector
+        return vector
     if cache_only:
         # Scans only read embeddings that warm-up already wrote.
         return None

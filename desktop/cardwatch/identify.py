@@ -544,8 +544,12 @@ def map_vision_card(index: CardIndex, vision) -> CatalogCard | None:
     from .ocr import parse_collector
 
     name = (vision.name or "").strip()
-    if not name:
+    if not name or name.casefold() == "unknown":
         return None
+    if (vision.set_name or "").strip().casefold() == "unknown":
+        vision.set_name = ""
+    if (vision.collector_number or "").strip().casefold() == "unknown":
+        vision.collector_number = ""
     number, total, _code = parse_collector(vision.collector_number or "")
     if not number:
         raw = (vision.collector_number or "").split("/", 1)[0].strip().upper().replace(" ", "")
@@ -640,20 +644,8 @@ def _gemini_first(frame, index: CardIndex, detections: list[Detection]) -> Frame
         return None
     if vision.confidence > 0 and vision.confidence < 0.55:
         return None
-    mapped = map_vision_card(index, vision)
-    if mapped is not None and names_agree(vision.name, mapped.name):
-        note_catalog_result(mapped.id, True)
-        return FrameMatch(
-            "matched",
-            max(0.9, vision.confidence or 0.9),
-            Candidate(mapped, 0.05, "Gemini"),
-            [Candidate(mapped, 0.05, "Gemini")],
-            ocr_name=vision.name,
-            ocr_number=mapped.number,
-            ocr_crop="gemini",
-            detection=chosen,
-            note="Gemini catalog match.",
-        )
+    # Set and number are trusted only when the full printed number, prefix included,
+    # resolves to a card with Gemini's name. Otherwise rank every printing of that name.
     ranked = _rank_gemini_name(index, chosen, vision)
     if ranked is None:
         note_catalog_result("none", False)
@@ -696,6 +688,11 @@ def _rank_gemini_name(index: CardIndex, detection: Detection, vision) -> FrameMa
         if secret and _secret_printing(card.number, card.printed_total):
             distance = max(0.0, distance - 0.08)
         rescored.append(Candidate(card, distance, "Gemini"))
+    mapped = map_vision_card(index, vision)
+    if mapped is not None and names_agree(vision.name, mapped.name):
+        for item in rescored:
+            if item.card.id == mapped.id:
+                item.distance = max(0.0, item.distance - 0.03)
     rescored.sort(key=lambda item: item.distance)
     if len(rescored) > 1 and (rescored[1].distance - rescored[0].distance) < 0.04:
         chosen = _choose_with_gemini(detection.warp, rescored[:8])
@@ -708,7 +705,7 @@ def _rank_gemini_name(index: CardIndex, detection: Detection, vision) -> FrameMa
         "matched" if clear else "uncertain",
         0.9 if clear else 0.55,
         best,
-        rescored[:3],
+        rescored[:3] if len(rescored) > 1 else rescored[:1],
         ocr_name=vision.name,
         ocr_number=best.card.number,
         ocr_crop="gemini",
@@ -726,6 +723,7 @@ def _choose_with_gemini(warp, candidates: list[Candidate]) -> Candidate | None:
             "id": item.card.id,
             "set_name": item.card.set_name,
             "number": item.card.printed_number,
+            "rarity": item.card.rarity,
             "set_id": item.card.set_id,
         }
         for item in candidates
@@ -953,10 +951,11 @@ def _clip_catalog(query, index: CardIndex | None) -> list[Candidate]:
         return []
     scored: list[Candidate] = []
     for card in index.cards:
-        path = embedding_cache_path(card.id)
-        if not path.is_file():
+        from .embed import card_embedding
+
+        vector = card_embedding(card.id, "", cache_only=True)
+        if vector is None:
             continue
-        vector = np.load(path)
         similarity = float(np.dot(query, vector))
         scored.append(Candidate(card, max(0.0, 1.0 - similarity)))
     if len(scored) < 3:

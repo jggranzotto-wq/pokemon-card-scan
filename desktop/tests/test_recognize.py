@@ -27,7 +27,9 @@ class RecognizeTests(unittest.TestCase):
 
     def test_number_normalization(self):
         self.assertTrue(numbers_match("004", "4"))
-        self.assertTrue(numbers_match("SV049", "49"))
+        self.assertTrue(numbers_match("SV049", "SV49"))
+        self.assertFalse(numbers_match("44", "SV44"))
+        self.assertFalse(numbers_match("210", "SM210"))
         self.assertFalse(numbers_match("15", "4"))
 
     def test_stream_frames_do_not_lock_the_wrong_card(self):

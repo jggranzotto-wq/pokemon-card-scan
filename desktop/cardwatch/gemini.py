@@ -40,7 +40,11 @@ PROMPT = (
     "The first image is the straightened card. The second image is the wider capture. "
     "Ignore stream banners, auction text, and other cards in the background. "
     "Return JSON only with keys name, set_name, collector_number, language, edition_note, confidence. "
-    "language must be en, ja, or zh. collector_number is the printed number such as 4/102, 016/108, RC26, TG26, or SWSH087. "
+    "language must be en, ja, or zh. "
+    "Read the literal collector number and the set code printed at the bottom of the card, including any letter prefix such as SV44, TG12, GG44, SM210, SWSH087, or RC24. "
+    "Do not drop that prefix and do not guess a set or number from the artwork. "
+    "If the bottom text is unreadable, set collector_number and set_name to unknown. "
+    "collector_number is the printed number such as 4/102, 016/108, SV44/SV94, RC26, TG26, SM210, or SWSH087. "
     "edition_note is a short holo or edition note if visible, otherwise an empty string. "
     "confidence is a number from 0 to 1. If the card cannot be read, use empty strings and confidence 0."
 )
@@ -393,7 +397,7 @@ def choose_printing(card_bgr: np.ndarray, candidates: list[dict]) -> str:
     if not jpeg:
         return ""
     lines = [
-        f"{row.get('id')} | {row.get('set_name')} | {row.get('number')} | {row.get('set_id')}"
+        f"{row.get('id')} | {row.get('set_name')} | {row.get('number')} | {row.get('rarity')} | {row.get('set_id')}"
         for row in candidates
     ]
     prompt = (
