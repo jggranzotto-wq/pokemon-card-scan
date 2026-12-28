@@ -732,6 +732,8 @@ class PricePanel(QWidget):
         self.headline_title.setText(view.headline_title)
         if self.price_pending and not card.prices:
             self.headline_amount.setText("Looking up price…")
+        elif (getattr(card, "language", "en") or "en") not in {"", "en"} and not card.prices:
+            self.headline_amount.setText("No price available")
         elif not card.prices and (card.price_updated or "").strip():
             self.headline_amount.setText("No price available")
         else:

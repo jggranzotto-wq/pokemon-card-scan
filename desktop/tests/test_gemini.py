@@ -74,6 +74,35 @@ class GeminiTests(unittest.TestCase):
         self.assertIsNotNone(card)
         self.assertEqual(card.id, "base1-4")
 
+    def test_prism_star_maps_to_the_english_diamond_card(self):
+        art = np.full((560, 400, 3), 40, np.uint8)
+        art[70:260, 40:350] = (180, 80, 40)
+        other = np.full((560, 400, 3), 210, np.uint8)
+        ditto = _card("sm8-154", "Ditto ◇", "154", "214", "Lost Thunder")
+        ditto.prices = {"holofoil": {"market": 50.08}}
+        ditto.price_updated = "2026/12/01"
+        ditto.price_source = "pokemontcg.io"
+        japanese = _card("ja-ditto", "メタモン", "43", "60", "Ultra Prism", "ja")
+        japanese.english_name = "Ditto ◇"
+        noise = _card("svp-106", "Some Promo", "106", "", "SVP")
+        index = CardIndex(
+            [noise, japanese, ditto],
+            [compute_features(other), compute_features(other), compute_features(art)],
+        )
+        detection = Detection(warp=art, polygon=np.zeros((4, 2), np.float32), score=1.0)
+        vision = VisionRead("Ditto Prism Star", "Ultra Prism", "043/060", "ja", "", 0.99, True)
+        with patch("cardwatch.gemini.gemini_key", return_value="test-key"), patch(
+            "cardwatch.gemini.read_card_vision", return_value=vision
+        ), patch("cardwatch.gemini.choose_printing", return_value=""):
+            from cardwatch.identify import _gemini_first
+
+            matched = _gemini_first(art, index, [detection])
+        self.assertIsNotNone(matched)
+        self.assertIsNotNone(matched.best)
+        self.assertEqual(matched.best.card.id, "sm8-154")
+        self.assertNotEqual(matched.best.card.id, "svp-106")
+        self.assertEqual(matched.best.card.language, "en")
+
     def test_sv_prefix_does_not_lock_hidden_fates_44(self):
         promo = np.full((560, 400, 3), 20, np.uint8)
         promo[60:300, 30:370] = (30, 40, 200)

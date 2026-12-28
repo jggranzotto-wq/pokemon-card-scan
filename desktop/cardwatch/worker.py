@@ -63,13 +63,24 @@ def recognition_worker(commands: Queue, results: Queue) -> None:
     scans = 0
     last_thumb = None
     while True:
+        pending = []
         try:
-            command = commands.get(timeout=0.05)
+            pending.append(commands.get(timeout=0.05))
         except Empty:
-            command = None
-        if command is not None:
+            pending = []
+        while True:
+            try:
+                pending.append(commands.get_nowait())
+            except Empty:
+                break
+        # A newer F8 replaces an older queued scan instead of waiting behind it.
+        if any(item and item[0] == "force" for item in pending):
+            pending = [item for item in pending if not item or item[0] != "force"] + [("force", True)]
+        for command in pending or [None]:
+          if command is not None:
             kind = command[0]
             if kind == "quit":
+                command = ("quit",)
                 break
             if kind == "index":
                 index = load_index(command[1]) if command[1] else None
@@ -108,6 +119,8 @@ def recognition_worker(commands: Queue, results: Queue) -> None:
                     sample = _cv2.imread(replay[0])
                     card = CatalogCard("soak-1", "Soak", "Soak", "soak", "1", "", "", 2026, "", "")
                     index = CardIndex([card], [compute_features(sample)])
+        if pending and pending[-1] and pending[-1][0] == "quit":
+            break
         if index is None or (not replay and region is None) or (not running and not force) or frozen:
             continue
         if not replay and capture is None:
@@ -135,10 +148,10 @@ def recognition_worker(commands: Queue, results: Queue) -> None:
             last_thumb = thumb
             # Watch mode stays on the fast path so a changed frame is scanned
             # again within about a second. F8 still runs the full holo pass.
-            if force:
-                match, event = session.push(frame, index, ocr=True, force=True, fast=False)
-            else:
-                match, event = session.push(frame, index, ocr=True, force=False, fast=True)
+            _put_latest(results, ("scanning",))
+            # F8 uses the fast local path when Gemini misses. The full holo pass
+            # is what made a cached Gemini scan sit for more than a minute.
+            match, event = session.push(frame, index, ocr=True, force=force, fast=True)
             identified = time.perf_counter()
             scans += 1
             if not changed and not force:

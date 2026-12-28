@@ -65,6 +65,7 @@ class CardIndex:
             for label in (card.name, card.english_name):
                 if label:
                     self._by_name.setdefault(label.casefold(), []).append(row)
+                    self._by_name.setdefault(canonical_card_name(label), []).append(row)
             for key in _number_keys(card.number):
                 self._by_number.setdefault(key, []).append(row)
 
@@ -81,8 +82,15 @@ class CardIndex:
         return cls(cards, features)
 
     def same_name(self, name: str) -> list[CatalogCard]:
-        rows = self._by_name.get(name.casefold(), [])
-        return [self.cards[row] for row in rows]
+        rows = self._by_name.get(name.casefold(), []) or self._by_name.get(canonical_card_name(name), [])
+        found = []
+        seen = set()
+        for row in rows:
+            if row in seen:
+                continue
+            seen.add(row)
+            found.append(self.cards[row])
+        return found
 
     def all_names(self) -> list[str]:
         seen: dict[str, str] = {}
@@ -225,6 +233,15 @@ def _set_has(card: CatalogCard, token: str) -> bool:
         return True
     # "ex" is how people name the EX-era sets, whose ids start with ex.
     return token == "ex" and (card.set_id.casefold().startswith("ex") or " ex " in f" {hay} ")
+
+
+def canonical_card_name(name: str) -> str:
+    """Map printed symbol names onto the catalog spelling. Prism Star is ◇."""
+    text = " ".join((name or "").replace("◇", " ◇ ").replace("☆", " ☆ ").split())
+    folded = text.casefold()
+    folded = folded.replace("prism star", "◇")
+    folded = re.sub(r"\bstar\b", "☆", folded)
+    return " ".join(folded.split())
 
 
 def _fold_search(text: str) -> str:

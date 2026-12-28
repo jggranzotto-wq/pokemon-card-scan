@@ -544,7 +544,7 @@ class MainWindow(QMainWindow):
         self.force = True
         self.frozen = False
         self._scan_hotkey_at = time.monotonic()
-        self.panel.name.setText("Identifying…")
+        self.panel.name.setText("Scanning...")
         self._ensure_thread()
 
     def _resume(self) -> None:
@@ -660,6 +660,9 @@ class MainWindow(QMainWindow):
             return
         if latest[0] == "error":
             self._notify(str(latest[1]))
+            return
+        if latest[0] == "scanning":
+            self.panel.name.setText("Scanning...")
             return
         _kind, match, event, jpeg, log_line = latest
         log.info(log_line)

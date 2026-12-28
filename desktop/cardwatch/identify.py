@@ -7,6 +7,7 @@ not silently treated as the card in the picture.
 
 from __future__ import annotations
 
+import re
 import time
 from collections import Counter, deque
 from dataclasses import dataclass, field
@@ -84,7 +85,9 @@ OWNER_PREFIXES = (
 
 
 def _fold_name(value: str) -> str:
-    return " ".join((value or "").casefold().replace("-", " ").replace("'", "'").split())
+    from .cards import canonical_card_name
+
+    return " ".join(canonical_card_name(value).replace("-", " ").split())
 
 
 def _owner_prefix(name: str) -> str:
@@ -528,6 +531,18 @@ def _vision_set_matches(card: CatalogCard, set_name: str) -> bool:
     return bool(tokens) and all(token in have for token in tokens)
 
 
+def _printings_for_language(cards: list[CatalogCard], language: str, visible_name: str) -> list[CatalogCard]:
+    """Gemini's language is a hint. English printed text keeps the English card."""
+    latin = bool(re.search(r"[A-Za-z]", visible_name or "")) and not re.search(
+        r"[\u3040-\u30ff\u4e00-\u9fff]", visible_name or ""
+    )
+    english = [card for card in cards if _language_ok(card, "en")]
+    if latin and english:
+        return english
+    filtered = [card for card in cards if _language_ok(card, language or "en")]
+    return filtered or english
+
+
 def _language_ok(card: CatalogCard, language: str) -> bool:
     card_language = (getattr(card, "language", "") or "en").casefold()
     if language == "ja":
@@ -563,10 +578,11 @@ def map_vision_card(index: CardIndex, vision) -> CatalogCard | None:
         query = " ".join(part for part in (name, vision.set_name, number) if part)
         hits = index.search_text(query, limit=12)
     language = (vision.language or "").strip().casefold()
-    filtered = [card for card in hits if _language_ok(card, language)]
-    if language in {"ja", "zh"} and not filtered:
+    pool = _printings_for_language(hits, language, name)
+    if language in {"ja", "zh"} and not pool:
         return None
-    pool = filtered or hits
+    if not pool:
+        pool = hits
     # Gemini's set beats a local OCR number. "Expedition Base Set" is ecard1.
     set_name = (vision.set_name or "").strip()
     if set_name:
@@ -671,7 +687,8 @@ def _rank_gemini_name(index: CardIndex, detection: Detection, vision) -> FrameMa
     from .ocr import parse_collector
 
     language = (vision.language or "en").strip().casefold()
-    pool = [card for card in index.same_name(vision.name) if _language_ok(card, language or "en")]
+    named = index.same_name(vision.name)
+    pool = _printings_for_language(named, language, vision.name)
     if not pool:
         return None
     embed_started = time.perf_counter()
