@@ -1,0 +1,256 @@
+import os
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+
+os.environ["CARDWATCH_DATA_DIR"] = tempfile.mkdtemp(prefix="cardwatch-gemini-")
+
+from cardwatch.cards import CardIndex, CatalogCard
+from cardwatch.detect import Detection
+from cardwatch.features import compute_features
+from cardwatch.gemini import VisionRead, ai_match_status, parse_vision_json, read_card_vision, reset_gemini_state
+from cardwatch.identify import Candidate, FrameMatch, apply_gemini_match, map_vision_card
+
+
+def _card(card_id: str, name: str, number: str, total: str, set_name: str, language: str = "en") -> CatalogCard:
+    return CatalogCard(
+        id=card_id,
+        name=name,
+        set_name=set_name,
+        set_id=card_id.split("-")[0],
+        number=number,
+        printed_total=total,
+        rarity="",
+        set_year=1999,
+        image_small="",
+        image_large="",
+        language=language,
+    )
+
+
+def _index() -> CardIndex:
+    cards = [
+        _card("base1-4", "Charizard", "4", "102", "Base"),
+        _card("base1-58", "Pikachu", "58", "102", "Base"),
+        _card("ja-1", "リザードン", "4", "102", "Base", "ja"),
+    ]
+    images = [np.full((560, 400, 3), 40 + i * 30, np.uint8) for i in range(len(cards))]
+    return CardIndex(cards, [compute_features(image) for image in images])
+
+
+class GeminiTests(unittest.TestCase):
+    def setUp(self):
+        reset_gemini_state()
+        os.environ.pop("GEMINI_API_KEY", None)
+
+    def test_status_without_key(self):
+        self.assertEqual(ai_match_status(), "AI: off – no key")
+
+    def test_parse_strict_json(self):
+        parsed = parse_vision_json(
+            '{"name":"Charizard","set_name":"Base","collector_number":"4/102","language":"en","edition_note":"holo"}'
+        )
+        self.assertEqual(parsed.name, "Charizard")
+        self.assertEqual(parsed.collector_number, "4/102")
+        self.assertEqual(parsed.language, "en")
+
+    def test_map_name_set_and_number(self):
+        card = map_vision_card(
+            _index(),
+            VisionRead("Charizard", "Base", "4/102", "en", "", True),
+        )
+        self.assertIsNotNone(card)
+        self.assertEqual(card.id, "base1-4")
+
+    def test_japanese_read_does_not_take_the_english_printing(self):
+        card = map_vision_card(
+            _index(),
+            VisionRead("リザードン", "Base", "4/102", "ja", "", True),
+        )
+        self.assertIsNotNone(card)
+        self.assertEqual(card.language, "ja")
+
+    def test_agreement_locks_and_disagreement_lists_gemini_first(self):
+        index = _index()
+        warp = np.full((560, 400, 3), 80, np.uint8)
+        detection = Detection(warp=warp, polygon=np.zeros((4, 2), np.float32), score=1.0)
+        local = FrameMatch(
+            "uncertain",
+            0.4,
+            Candidate(index.cards[1], 0.3),
+            [Candidate(index.cards[1], 0.3), Candidate(index.cards[0], 0.4)],
+            detection=detection,
+        )
+        vision = VisionRead("Charizard", "Base", "", "en", "holo", True)
+        with patch("cardwatch.gemini.gemini_key", return_value="test-key"), patch(
+            "cardwatch.gemini.read_card_vision", return_value=vision
+        ):
+            disagreed = apply_gemini_match(warp, index, local)
+        self.assertEqual(disagreed.status, "matched")
+        self.assertEqual(disagreed.best.card.id, "base1-4")
+
+        agreed_local = FrameMatch(
+            "matched",
+            0.8,
+            Candidate(index.cards[0], 0.1),
+            [Candidate(index.cards[0], 0.1)],
+            ocr_name="Charizard",
+            ocr_number="4",
+            detection=detection,
+        )
+        vision = VisionRead("Charizard", "Base", "4/102", "en", "holo", True)
+        with patch("cardwatch.gemini.gemini_key", return_value="test-key"), patch(
+            "cardwatch.gemini.read_card_vision", return_value=vision
+        ):
+            agreed = apply_gemini_match(warp, index, agreed_local)
+        self.assertEqual(agreed.status, "matched")
+        self.assertEqual(agreed.best.card.id, "base1-4")
+
+    def test_identical_frame_uses_the_cache(self):
+        calls = {"n": 0}
+
+        def fake_post(body, key):
+            return {
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {
+                                    "text": '{"name":"Pikachu","set_name":"Base","collector_number":"58/102","language":"en","edition_note":""}'
+                                }
+                            ]
+                        }
+                    }
+                ]
+            }
+
+        frame = np.full((120, 90, 3), 90, np.uint8)
+        def fake_generate(model, key, card_jpeg, region_jpeg):
+            calls["n"] += 1
+            return 200, fake_post({}, key), 12
+
+        frame = np.full((120, 90, 3), 90, np.uint8)
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}), patch(
+            "cardwatch.gemini.ensure_gemini", return_value="AI: on (gemini-3.5-flash-lite)"
+        ), patch("cardwatch.gemini._generate", side_effect=fake_generate), patch(
+            "cardwatch.gemini._models", ["gemini-3.5-flash-lite"]
+        ), patch("cardwatch.gemini._started", True):
+            first = read_card_vision(frame, frame)
+            second = read_card_vision(frame, frame)
+        self.assertEqual(first.name, "Pikachu")
+        self.assertEqual(second.name, "Pikachu")
+        self.assertEqual(calls["n"], 1)
+
+    def test_no_key_does_not_call_the_api(self):
+        from cardwatch.gemini import last_scan_log
+
+        frame = np.full((40, 30, 3), 10, np.uint8)
+        with patch("cardwatch.gemini._generate") as generate:
+            self.assertIsNone(read_card_vision(frame, frame))
+            generate.assert_not_called()
+        self.assertIn("reason=no_key", last_scan_log())
+        self.assertNotIn("secret", last_scan_log())
+
+    def test_model_preference_puts_newest_flash_lite_first(self):
+        from cardwatch.gemini import rank_models
+
+        ranked = rank_models(
+            [
+                "models/gemini-2.5-flash",
+                "models/gemini-3.8-flash",
+                "models/gemini-3.1-flash-lite",
+                "models/gemini-3.5-flash-lite",
+                "models/gemini-flash-latest",
+                "models/gemini-flash-lite-latest",
+                "models/gemini-3.1-pro",
+            ]
+        )
+        self.assertEqual(
+            ranked,
+            [
+                "gemini-3.5-flash-lite",
+                "gemini-3.1-flash-lite",
+                "gemini-3.8-flash",
+                "gemini-2.5-flash",
+                "gemini-flash-lite-latest",
+                "gemini-flash-latest",
+            ],
+        )
+
+    def test_promo_numbers_and_leading_zeros_map(self):
+        index = _index()
+        index.cards[0].number = "RC26"
+        mapped = map_vision_card(index, VisionRead("Charizard", "Base", "RC26", "en", "", True))
+        self.assertIsNotNone(mapped)
+        self.assertEqual(mapped.number, "RC26")
+        index.cards[1].number = "16"
+        mapped = map_vision_card(index, VisionRead("Pikachu", "Base", "016/108", "en", "", True))
+        self.assertIsNotNone(mapped)
+        self.assertEqual(mapped.id, "base1-58")
+
+    def test_landscape_capture_is_rotated_and_upscaled(self):
+        from cardwatch.gemini import prepare_vision_image
+
+        landscape = np.zeros((300, 450, 3), np.uint8)
+        prepared = prepare_vision_image(landscape)
+        self.assertGreater(prepared.shape[0], prepared.shape[1])
+        self.assertGreaterEqual(max(prepared.shape[:2]), 768)
+
+    def test_confident_name_and_number_lock_when_the_hash_is_weak(self):
+        index = _index()
+        warp = np.full((560, 400, 3), 80, np.uint8)
+        detection = Detection(warp=warp, polygon=np.zeros((4, 2), np.float32), score=1.0)
+        local = FrameMatch(
+            "uncertain",
+            0.12,
+            Candidate(index.cards[1], 0.42),
+            [Candidate(index.cards[1], 0.42)],
+            detection=detection,
+        )
+        vision = VisionRead("Charizard", "Base", "4/102", "en", "", True)
+        with patch("cardwatch.gemini.gemini_key", return_value="test-key"), patch(
+            "cardwatch.gemini.read_card_vision", return_value=vision
+        ):
+            locked = apply_gemini_match(warp, index, local)
+        self.assertEqual(locked.status, "matched")
+        self.assertEqual(locked.best.card.id, "base1-4")
+
+    def test_429_rotates_and_does_not_disable_gemini(self):
+        import cardwatch.gemini as gemini
+
+        calls = []
+
+        def fake_generate(model, key, card_jpeg, region_jpeg):
+            calls.append(model)
+            if model == "gemini-3.5-flash-lite":
+                return 429, None, 5
+            return 200, {
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {
+                                    "text": '{"name":"Pikachu","set_name":"Base","collector_number":"58/102","language":"en","edition_note":""}'
+                                }
+                            ]
+                        }
+                    }
+                ]
+            }, 8
+
+        frame = np.full((80, 60, 3), 70, np.uint8)
+        gemini._models[:] = ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
+        gemini._started = True
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}), patch(
+            "cardwatch.gemini._generate", side_effect=fake_generate
+        ):
+            parsed = read_card_vision(frame, frame)
+        self.assertEqual(parsed.name, "Pikachu")
+        self.assertEqual(calls, ["gemini-3.5-flash-lite", "gemini-3.8-flash"])
+        self.assertTrue(gemini.ai_match_status().startswith("AI: on"))
+
+
+if __name__ == "__main__":
+    unittest.main()

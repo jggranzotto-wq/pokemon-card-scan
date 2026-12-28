@@ -1,0 +1,12 @@
+{
+  "pokemon_tcg_api_key": "",
+  "collectr_api_key": "",
+  "collectr_api_base": "https://api.getcollectr.com",
+  "collectr_search_path": "/v1/catalog/search",
+  "collectr_product_path": "/v1/catalog/products/{id}",
+  "collection_api_origin": "",
+  "collection_password": "",
+  "usd_cad_rate": "",
+  "show_cad": true,
+  "region": null
+}

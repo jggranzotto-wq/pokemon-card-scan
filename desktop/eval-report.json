@@ -1,0 +1,1025 @@
+{
+  "sets": [
+    "base1",
+    "base2",
+    "base4",
+    "sv3pt5",
+    "sv1"
+  ],
+  "catalog_cards": 761,
+  "trials": 64,
+  "top1": 55,
+  "top1_rate": 0.859,
+  "locked_right": 32,
+  "locked_wrong": 0,
+  "uncertain_but_top1": 23,
+  "blank_auto_locks": 0,
+  "session_locks": 8,
+  "session_trials": 8,
+  "rows": [
+    {
+      "id": "base1-10",
+      "severity": "mild",
+      "status": "matched",
+      "guess": "base1-10",
+      "confidence": 0.86,
+      "distance": 0.0868,
+      "margin": 0.0969,
+      "top3": [
+        "base1-10",
+        "base4-10",
+        "base1-1"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "base1-10",
+      "severity": "hard",
+      "status": "uncertain",
+      "guess": "base1-10",
+      "confidence": 0.191,
+      "distance": 0.3272,
+      "margin": 0.0142,
+      "top3": [
+        "base1-10",
+        "base4-10",
+        "base2-1"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "base1-15",
+      "severity": "mild",
+      "status": "matched",
+      "guess": "base1-15",
+      "confidence": 0.888,
+      "distance": 0.076,
+      "margin": 0.1247,
+      "top3": [
+        "base1-15",
+        "base4-18",
+        "base1-30"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "base1-15",
+      "severity": "hard",
+      "status": "no_card",
+      "guess": "",
+      "confidence": 0.056,
+      "distance": null,
+      "margin": 0.0147,
+      "top3": [],
+      "hit": false,
+      "ocr": ""
+    },
+    {
+      "id": "base1-2",
+      "severity": "mild",
+      "status": "matched",
+      "guess": "base1-2",
+      "confidence": 0.672,
+      "distance": 0.123,
+      "margin": 0.0614,
+      "top3": [
+        "base1-2",
+        "base4-2",
+        "base4-7"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "base1-2",
+      "severity": "hard",
+      "status": "matched",
+      "guess": "base1-2",
+      "confidence": 0.687,
+      "distance": 0.2056,
+      "margin": 0.0974,
+      "top3": [
+        "base1-2",
+        "base4-2",
+        "base4-7"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "base1-22",
+      "severity": "mild",
+      "status": "matched",
+      "guess": "base1-22",
+      "confidence": 0.765,
+      "distance": 0.101,
+      "margin": 0.0774,
+      "top3": [
+        "base1-22",
+        "base4-28",
+        "base2-62"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "base1-22",
+      "severity": "hard",
+      "status": "no_card",
+      "guess": "",
+      "confidence": 0.006,
+      "distance": null,
+      "margin": 0.0015,
+      "top3": [],
+      "hit": false,
+      "ocr": ""
+    },
+    {
+      "id": "base1-4",
+      "severity": "mild",
+      "status": "matched",
+      "guess": "base1-4",
+      "confidence": 0.867,
+      "distance": 0.0902,
+      "margin": 0.1219,
+      "top3": [
+        "base1-4",
+        "base4-4",
+        "base1-36"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "base1-4",
+      "severity": "hard",
+      "status": "uncertain",
+      "guess": "base1-4",
+      "confidence": 0.459,
+      "distance": 0.2378,
+      "margin": 0.05,
+      "top3": [
+        "base1-4",
+        "base4-4",
+        "base4-51"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "base1-42",
+      "severity": "mild",
+      "status": "matched",
+      "guess": "base1-42",
+      "confidence": 0.886,
+      "distance": 0.0775,
+      "margin": 0.1164,
+      "top3": [
+        "base1-42",
+        "base4-63",
+        "base1-65"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "base1-42",
+      "severity": "hard",
+      "status": "uncertain",
+      "guess": "base1-42",
+      "confidence": 0.557,
+      "distance": 0.2406,
+      "margin": 0.0769,
+      "top3": [
+        "base1-42",
+        "base4-63",
+        "base2-32"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "base1-48",
+      "severity": "mild",
+      "status": "matched",
+      "guess": "base1-48",
+      "confidence": 0.832,
+      "distance": 0.0923,
+      "margin": 0.0916,
+      "top3": [
+        "base1-48",
+        "base4-72",
+        "base4-92"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "base1-48",
+      "severity": "hard",
+      "status": "matched",
+      "guess": "base1-48",
+      "confidence": 0.671,
+      "distance": 0.1687,
+      "margin": 0.0789,
+      "top3": [
+        "base1-48",
+        "base4-72",
+        "base2-38"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "base1-58",
+      "severity": "mild",
+      "status": "matched",
+      "guess": "base1-58",
+      "confidence": 0.732,
+      "distance": 0.1093,
+      "margin": 0.072,
+      "top3": [
+        "base1-58",
+        "base4-87",
+        "base1-20"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "base1-58",
+      "severity": "hard",
+      "status": "uncertain",
+      "guess": "base1-58",
+      "confidence": 0.348,
+      "distance": 0.2438,
+      "margin": 0.023,
+      "top3": [
+        "base1-58",
+        "base4-87",
+        "base1-32"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "base1-6",
+      "severity": "mild",
+      "status": "matched",
+      "guess": "base1-6",
+      "confidence": 0.862,
+      "distance": 0.0934,
+      "margin": 0.1125,
+      "top3": [
+        "base1-6",
+        "base4-7",
+        "base2-8"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "base1-6",
+      "severity": "hard",
+      "status": "uncertain",
+      "guess": "base1-6",
+      "confidence": 0.579,
+      "distance": 0.1776,
+      "margin": 0.0582,
+      "top3": [
+        "base1-6",
+        "base4-7",
+        "base1-3"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "base1-84",
+      "severity": "mild",
+      "status": "matched",
+      "guess": "base1-84",
+      "confidence": 0.838,
+      "distance": 0.1099,
+      "margin": 0.1321,
+      "top3": [
+        "base1-84",
+        "base4-113",
+        "base1-80"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "base1-84",
+      "severity": "hard",
+      "status": "uncertain",
+      "guess": "base1-84",
+      "confidence": 0.371,
+      "distance": 0.2871,
+      "margin": 0.046,
+      "top3": [
+        "base1-84",
+        "base4-113",
+        "base1-80"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "base2-29",
+      "severity": "mild",
+      "status": "uncertain",
+      "guess": "base2-29",
+      "confidence": 0.564,
+      "distance": 0.1189,
+      "margin": 0.0315,
+      "top3": [
+        "base2-29",
+        "base4-31",
+        "base2-13"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "base2-29",
+      "severity": "hard",
+      "status": "uncertain",
+      "guess": "base2-29",
+      "confidence": 0.215,
+      "distance": 0.3556,
+      "margin": 0.0315,
+      "top3": [
+        "base2-29",
+        "base4-31",
+        "base2-13"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "base2-35",
+      "severity": "mild",
+      "status": "no_card",
+      "guess": "",
+      "confidence": 0.022,
+      "distance": null,
+      "margin": 0.0058,
+      "top3": [],
+      "hit": false,
+      "ocr": ""
+    },
+    {
+      "id": "base2-35",
+      "severity": "hard",
+      "status": "no_card",
+      "guess": "",
+      "confidence": 0.016,
+      "distance": null,
+      "margin": 0.0041,
+      "top3": [],
+      "hit": false,
+      "ocr": ""
+    },
+    {
+      "id": "base2-38",
+      "severity": "mild",
+      "status": "uncertain",
+      "guess": "base2-38",
+      "confidence": 0.489,
+      "distance": 0.1033,
+      "margin": 0.0058,
+      "top3": [
+        "base2-38",
+        "base4-48",
+        "base2-21"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "base2-38",
+      "severity": "hard",
+      "status": "uncertain",
+      "guess": "base2-38",
+      "confidence": 0.342,
+      "distance": 0.2021,
+      "margin": 0.0054,
+      "top3": [
+        "base2-38",
+        "base4-48",
+        "base2-21"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "base2-43",
+      "severity": "mild",
+      "status": "matched",
+      "guess": "base2-43",
+      "confidence": 0.852,
+      "distance": 0.1006,
+      "margin": 0.2156,
+      "top3": [
+        "base2-43",
+        "base2-20",
+        "base2-55"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "base2-43",
+      "severity": "hard",
+      "status": "matched",
+      "guess": "base2-43",
+      "confidence": 0.673,
+      "distance": 0.2216,
+      "margin": 0.1578,
+      "top3": [
+        "base2-43",
+        "base2-20",
+        "base2-38"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "base2-57",
+      "severity": "mild",
+      "status": "uncertain",
+      "guess": "base2-57",
+      "confidence": 0.552,
+      "distance": 0.1126,
+      "margin": 0.0258,
+      "top3": [
+        "base2-57",
+        "base4-82",
+        "base4-11"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "base2-57",
+      "severity": "hard",
+      "status": "uncertain",
+      "guess": "base4-82",
+      "confidence": 0.204,
+      "distance": 0.2841,
+      "margin": 0.0008,
+      "top3": [
+        "base4-82",
+        "base2-57",
+        "base4-83"
+      ],
+      "hit": false,
+      "ocr": ""
+    },
+    {
+      "id": "base2-60",
+      "severity": "mild",
+      "status": "matched",
+      "guess": "base2-60",
+      "confidence": 0.879,
+      "distance": 0.0822,
+      "margin": 0.2324,
+      "top3": [
+        "base2-60",
+        "base4-20",
+        "base4-87"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "base2-60",
+      "severity": "hard",
+      "status": "matched",
+      "guess": "base2-60",
+      "confidence": 0.656,
+      "distance": 0.2331,
+      "margin": 0.123,
+      "top3": [
+        "base2-60",
+        "base1-62",
+        "base4-24"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "base2-61",
+      "severity": "mild",
+      "status": "uncertain",
+      "guess": "base2-61",
+      "confidence": 0.477,
+      "distance": 0.1257,
+      "margin": 0.0113,
+      "top3": [
+        "base2-61",
+        "base4-90",
+        "base4-54"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "base2-61",
+      "severity": "hard",
+      "status": "uncertain",
+      "guess": "base4-90",
+      "confidence": 0.148,
+      "distance": 0.3279,
+      "margin": 0.0032,
+      "top3": [
+        "base4-90",
+        "base2-61",
+        "base4-54"
+      ],
+      "hit": false,
+      "ocr": ""
+    },
+    {
+      "id": "base4-10",
+      "severity": "mild",
+      "status": "matched",
+      "guess": "base4-10",
+      "confidence": 0.667,
+      "distance": 0.1638,
+      "margin": 0.0761,
+      "top3": [
+        "base4-10",
+        "base1-10",
+        "base4-5"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "base4-10",
+      "severity": "hard",
+      "status": "uncertain",
+      "guess": "base4-10",
+      "confidence": 0.58,
+      "distance": 0.2338,
+      "margin": 0.0804,
+      "top3": [
+        "base4-10",
+        "base1-10",
+        "base4-6"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "base4-116",
+      "severity": "mild",
+      "status": "matched",
+      "guess": "base4-116",
+      "confidence": 0.862,
+      "distance": 0.0933,
+      "margin": 0.1252,
+      "top3": [
+        "base4-116",
+        "base1-88",
+        "base4-120"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "base4-116",
+      "severity": "hard",
+      "status": "uncertain",
+      "guess": "base4-116",
+      "confidence": 0.486,
+      "distance": 0.2559,
+      "margin": 0.0642,
+      "top3": [
+        "base4-116",
+        "base1-88",
+        "base4-102"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "base4-18",
+      "severity": "mild",
+      "status": "matched",
+      "guess": "base4-18",
+      "confidence": 0.914,
+      "distance": 0.0582,
+      "margin": 0.1422,
+      "top3": [
+        "base4-18",
+        "base1-15",
+        "base4-44"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "base4-18",
+      "severity": "hard",
+      "status": "matched",
+      "guess": "base4-18",
+      "confidence": 0.655,
+      "distance": 0.2009,
+      "margin": 0.0873,
+      "top3": [
+        "base4-18",
+        "base1-15",
+        "base2-5"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "base4-2",
+      "severity": "mild",
+      "status": "matched",
+      "guess": "base4-2",
+      "confidence": 0.872,
+      "distance": 0.0868,
+      "margin": 0.134,
+      "top3": [
+        "base4-2",
+        "base1-2",
+        "base4-7"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "base4-2",
+      "severity": "hard",
+      "status": "uncertain",
+      "guess": "base4-2",
+      "confidence": 0.487,
+      "distance": 0.2431,
+      "margin": 0.0595,
+      "top3": [
+        "base4-2",
+        "base1-2",
+        "base4-7"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "base4-36",
+      "severity": "mild",
+      "status": "matched",
+      "guess": "base4-36",
+      "confidence": 0.871,
+      "distance": 0.0873,
+      "margin": 0.1123,
+      "top3": [
+        "base4-36",
+        "base1-25",
+        "base4-61"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "base4-36",
+      "severity": "hard",
+      "status": "matched",
+      "guess": "base4-36",
+      "confidence": 0.659,
+      "distance": 0.171,
+      "margin": 0.0767,
+      "top3": [
+        "base4-36",
+        "base1-25",
+        "base1-57"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "base4-4",
+      "severity": "mild",
+      "status": "matched",
+      "guess": "base4-4",
+      "confidence": 0.855,
+      "distance": 0.098,
+      "margin": 0.1153,
+      "top3": [
+        "base4-4",
+        "base1-4",
+        "base4-51"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "base4-4",
+      "severity": "hard",
+      "status": "uncertain",
+      "guess": "base4-4",
+      "confidence": 0.462,
+      "distance": 0.2357,
+      "margin": 0.05,
+      "top3": [
+        "base4-4",
+        "base1-4",
+        "base4-51"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "base4-51",
+      "severity": "mild",
+      "status": "matched",
+      "guess": "base4-51",
+      "confidence": 0.79,
+      "distance": 0.0611,
+      "margin": 0.0686,
+      "top3": [
+        "base4-51",
+        "base1-36",
+        "base4-8"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "base4-51",
+      "severity": "hard",
+      "status": "uncertain",
+      "guess": "base4-51",
+      "confidence": 0.397,
+      "distance": 0.2202,
+      "margin": 0.0268,
+      "top3": [
+        "base4-51",
+        "base1-36",
+        "base4-4"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "base4-73",
+      "severity": "mild",
+      "status": "matched",
+      "guess": "base4-73",
+      "confidence": 0.74,
+      "distance": 0.1146,
+      "margin": 0.0762,
+      "top3": [
+        "base4-73",
+        "base1-49",
+        "base4-99"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "base4-73",
+      "severity": "hard",
+      "status": "uncertain",
+      "guess": "base4-73",
+      "confidence": 0.586,
+      "distance": 0.1729,
+      "margin": 0.0582,
+      "top3": [
+        "base4-73",
+        "base1-49",
+        "base4-10"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "base4-81",
+      "severity": "mild",
+      "status": "no_card",
+      "guess": "",
+      "confidence": 0.122,
+      "distance": null,
+      "margin": 0.0321,
+      "top3": [],
+      "hit": false,
+      "ocr": ""
+    },
+    {
+      "id": "base4-81",
+      "severity": "hard",
+      "status": "matched",
+      "guess": "base4-81",
+      "confidence": 0.725,
+      "distance": 0.1864,
+      "margin": 0.1031,
+      "top3": [
+        "base4-81",
+        "base1-54",
+        "base2-41"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "base4-82",
+      "severity": "mild",
+      "status": "uncertain",
+      "guess": "base4-82",
+      "confidence": 0.477,
+      "distance": 0.1064,
+      "margin": 0.0037,
+      "top3": [
+        "base4-82",
+        "base2-57",
+        "base4-11"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "base4-82",
+      "severity": "hard",
+      "status": "uncertain",
+      "guess": "base4-82",
+      "confidence": 0.265,
+      "distance": 0.2643,
+      "margin": 0.0094,
+      "top3": [
+        "base4-82",
+        "base2-57",
+        "base4-11"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "base4-87",
+      "severity": "mild",
+      "status": "matched",
+      "guess": "base4-87",
+      "confidence": 0.79,
+      "distance": 0.0808,
+      "margin": 0.0761,
+      "top3": [
+        "base4-87",
+        "base1-58",
+        "base2-60"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "base4-87",
+      "severity": "hard",
+      "status": "uncertain",
+      "guess": "base1-58",
+      "confidence": 0.076,
+      "distance": 0.3811,
+      "margin": 0.0049,
+      "top3": [
+        "base1-58",
+        "base4-87",
+        "base4-80"
+      ],
+      "hit": false,
+      "ocr": ""
+    },
+    {
+      "id": "sv3pt5-150",
+      "severity": "mild",
+      "status": "matched",
+      "guess": "sv3pt5-150",
+      "confidence": 0.861,
+      "distance": 0.094,
+      "margin": 0.2494,
+      "top3": [
+        "sv3pt5-150",
+        "sv1-106",
+        "sv1-105"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "sv3pt5-150",
+      "severity": "hard",
+      "status": "uncertain",
+      "guess": "sv3pt5-92",
+      "confidence": 0.129,
+      "distance": 0.3873,
+      "margin": 0.0212,
+      "top3": [
+        "sv3pt5-92",
+        "sv3pt5-150",
+        "sv3pt5-96"
+      ],
+      "hit": false,
+      "ocr": ""
+    },
+    {
+      "id": "sv3pt5-173",
+      "severity": "mild",
+      "status": "matched",
+      "guess": "sv3pt5-173",
+      "confidence": 0.823,
+      "distance": 0.1196,
+      "margin": 0.343,
+      "top3": [
+        "sv3pt5-173",
+        "sv3pt5-22",
+        "sv1-94"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "sv3pt5-173",
+      "severity": "hard",
+      "status": "uncertain",
+      "guess": "sv3pt5-173",
+      "confidence": 0.582,
+      "distance": 0.2832,
+      "margin": 0.1906,
+      "top3": [
+        "sv3pt5-173",
+        "sv1-236",
+        "sv3pt5-38"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "sv3pt5-183",
+      "severity": "mild",
+      "status": "matched",
+      "guess": "sv3pt5-183",
+      "confidence": 0.912,
+      "distance": 0.0598,
+      "margin": 0.4151,
+      "top3": [
+        "sv3pt5-183",
+        "sv3pt5-100",
+        "sv3pt5-77"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "sv3pt5-183",
+      "severity": "hard",
+      "status": "uncertain",
+      "guess": "sv3pt5-183",
+      "confidence": 0.601,
+      "distance": 0.2704,
+      "margin": 0.2038,
+      "top3": [
+        "sv3pt5-183",
+        "base4-21",
+        "sv3pt5-201"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "sv3pt5-199",
+      "severity": "mild",
+      "status": "matched",
+      "guess": "sv3pt5-199",
+      "confidence": 0.891,
+      "distance": 0.074,
+      "margin": 0.383,
+      "top3": [
+        "sv3pt5-199",
+        "sv3pt5-193",
+        "sv1-245"
+      ],
+      "hit": true,
+      "ocr": ""
+    },
+    {
+      "id": "sv3pt5-199",
+      "severity": "hard",
+      "status": "uncertain",
+      "guess": "sv3pt5-199",
+      "confidence": 0.521,
+      "distance": 0.3244,
+      "margin": 0.1442,
+      "top3": [
+        "sv3pt5-199",
+        "sv1-238",
+        "sv3pt5-193"
+      ],
+      "hit": true,
+      "ocr": ""
+    }
+  ]
+}
