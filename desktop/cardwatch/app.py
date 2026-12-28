@@ -374,6 +374,9 @@ class MainWindow(QMainWindow):
 
         ok, ocr_label = ocr_engine_status()
         log.info(ocr_label)
+        from .gemini import ensure_gemini
+
+        self.ai_label.setText(ensure_gemini())
         from .embed import start_model_download
 
         start_model_download()
@@ -618,6 +621,9 @@ class MainWindow(QMainWindow):
                         match.confidence,
                         top,
                     )
+                    from .gemini import last_scan_log
+
+                    log.info(last_scan_log())
                 color = (80, 220, 140) if match.status == "matched" else (80, 180, 255)
                 preview = draw_detection(frame, match.detection, color)
             except Exception as error:
@@ -901,9 +907,10 @@ class MainWindow(QMainWindow):
             return
         save_config(dialog.values())
         self.config = load_config()
-        from .gemini import ai_match_status
+        from .gemini import ensure_gemini, reset_gemini_state
 
-        self.ai_label.setText(ai_match_status())
+        reset_gemini_state()
+        self.ai_label.setText(ensure_gemini())
         self._refresh_fx()
         if self.panel.card is not None:
             self._queue_collectr(self.panel.card, self.panel.grade_text())

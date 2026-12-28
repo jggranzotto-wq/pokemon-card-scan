@@ -571,32 +571,46 @@ def _same_printing(left: CatalogCard | None, right: CatalogCard | None) -> bool:
 
 def apply_gemini_match(frame, index: CardIndex, local: FrameMatch) -> FrameMatch:
     """Cross-check the local match with Gemini. Any Gemini failure keeps the local result."""
-    from .gemini import gemini_key, read_card_vision
+    from .gemini import gemini_key, note_catalog_result, read_card_vision
 
-    if not gemini_key() or local.detection is None:
+    if not gemini_key():
+        read_card_vision(local.detection.warp if local.detection is not None else None, frame)
+        return local
+    if local.detection is None:
+        read_card_vision(None, frame)
         return local
     vision = read_card_vision(local.detection.warp, frame)
     if vision is None or not vision.name:
         return local
     mapped = map_vision_card(index, vision)
     if mapped is None:
+        note_catalog_result("none", False)
         return local
     local_card = local.best.card if local.best is not None else None
     ocr_agrees = bool(local.ocr_name) and names_agree(local.ocr_name, mapped.name)
     number_agrees = bool(local.ocr_number) and numbers_match(mapped.number, local.ocr_number)
-    if _same_printing(local_card, mapped) or (ocr_agrees and (number_agrees or not local.ocr_number) and _same_printing(local_card, mapped)):
+    gemini_numbered = bool(vision.name and vision.collector_number)
+    catalog_confirms = gemini_numbered and names_agree(vision.name, mapped.name) and (
+        numbers_match(mapped.number, vision.collector_number.split("/", 1)[0].strip())
+        or numbers_match(mapped.number, vision.collector_number)
+    )
+    local_agrees = _same_printing(local_card, mapped) or (
+        local_card is not None and names_agree(local_card.name, mapped.name) and numbers_match(local_card.number, mapped.number)
+    ) or (ocr_agrees and (number_agrees or not local.ocr_number) and local_card is not None and names_agree(local_card.name, mapped.name))
+    from .gemini import note_catalog_result
+
+    note_catalog_result(mapped.id, bool(local_agrees or catalog_confirms))
+    # A name and collector number that the catalog contains is enough to lock,
+    # even when the local hash score is low.
+    if catalog_confirms or local_agrees:
         local.best = Candidate(mapped, 0.05, "Gemini")
         local.status = "matched"
         local.confidence = max(local.confidence, 0.9)
-        local.note = "Gemini and the local read agree."
+        local.ocr_name = local.ocr_name or mapped.name
+        local.ocr_number = local.ocr_number or mapped.number
+        local.note = "Gemini catalog match." if catalog_confirms and not local_agrees else "Gemini and the local read agree."
         if vision.edition_note:
             local.note = f"{local.note} {vision.edition_note}"
-        return local
-    if local_card is not None and names_agree(local_card.name, mapped.name) and numbers_match(local_card.number, mapped.number):
-        local.best = Candidate(mapped, 0.05, "Gemini")
-        local.status = "matched"
-        local.confidence = max(local.confidence, 0.88)
-        local.note = "Gemini and the local read agree."
         return local
     rows = [Candidate(mapped, 0.04, "Gemini")]
     seen = {mapped.id}

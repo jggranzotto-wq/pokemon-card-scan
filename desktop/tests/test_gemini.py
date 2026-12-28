@@ -46,7 +46,7 @@ class GeminiTests(unittest.TestCase):
         os.environ.pop("GEMINI_API_KEY", None)
 
     def test_status_without_key(self):
-        self.assertEqual(ai_match_status(), "AI match off (no key)")
+        self.assertEqual(ai_match_status(), "AI: off – no key")
 
     def test_parse_strict_json(self):
         parsed = parse_vision_json(
@@ -83,7 +83,7 @@ class GeminiTests(unittest.TestCase):
             [Candidate(index.cards[1], 0.3), Candidate(index.cards[0], 0.4)],
             detection=detection,
         )
-        vision = VisionRead("Charizard", "Base", "4/102", "en", "holo", True)
+        vision = VisionRead("Charizard", "Base", "", "en", "holo", True)
         with patch("cardwatch.gemini.gemini_key", return_value="test-key"), patch(
             "cardwatch.gemini.read_card_vision", return_value=vision
         ):
@@ -102,6 +102,7 @@ class GeminiTests(unittest.TestCase):
             ocr_number="4",
             detection=detection,
         )
+        vision = VisionRead("Charizard", "Base", "4/102", "en", "holo", True)
         with patch("cardwatch.gemini.gemini_key", return_value="test-key"), patch(
             "cardwatch.gemini.read_card_vision", return_value=vision
         ):
@@ -113,7 +114,6 @@ class GeminiTests(unittest.TestCase):
         calls = {"n": 0}
 
         def fake_post(body, key):
-            calls["n"] += 1
             return {
                 "candidates": [
                     {
@@ -129,7 +129,16 @@ class GeminiTests(unittest.TestCase):
             }
 
         frame = np.full((120, 90, 3), 90, np.uint8)
-        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}), patch("cardwatch.gemini._post", side_effect=fake_post):
+        def fake_generate(model, key, card_jpeg, region_jpeg):
+            calls["n"] += 1
+            return 200, fake_post({}, key), 12
+
+        frame = np.full((120, 90, 3), 90, np.uint8)
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}), patch(
+            "cardwatch.gemini.ensure_gemini", return_value="AI: on (gemini-3.5-flash-lite)"
+        ), patch("cardwatch.gemini._generate", side_effect=fake_generate), patch(
+            "cardwatch.gemini._models", ["gemini-3.5-flash-lite"]
+        ), patch("cardwatch.gemini._started", True):
             first = read_card_vision(frame, frame)
             second = read_card_vision(frame, frame)
         self.assertEqual(first.name, "Pikachu")
@@ -137,10 +146,93 @@ class GeminiTests(unittest.TestCase):
         self.assertEqual(calls["n"], 1)
 
     def test_no_key_does_not_call_the_api(self):
+        from cardwatch.gemini import last_scan_log
+
         frame = np.full((40, 30, 3), 10, np.uint8)
-        with patch("cardwatch.gemini._post") as post:
+        with patch("cardwatch.gemini._generate") as generate:
             self.assertIsNone(read_card_vision(frame, frame))
-            post.assert_not_called()
+            generate.assert_not_called()
+        self.assertIn("reason=no_key", last_scan_log())
+        self.assertNotIn("secret", last_scan_log())
+
+    def test_model_preference_puts_newest_flash_lite_first(self):
+        from cardwatch.gemini import rank_models
+
+        ranked = rank_models(
+            [
+                "models/gemini-2.5-flash",
+                "models/gemini-3.8-flash",
+                "models/gemini-3.1-flash-lite",
+                "models/gemini-3.5-flash-lite",
+                "models/gemini-flash-latest",
+                "models/gemini-flash-lite-latest",
+                "models/gemini-3.1-pro",
+            ]
+        )
+        self.assertEqual(
+            ranked,
+            [
+                "gemini-3.5-flash-lite",
+                "gemini-3.1-flash-lite",
+                "gemini-3.8-flash",
+                "gemini-2.5-flash",
+                "gemini-flash-lite-latest",
+                "gemini-flash-latest",
+            ],
+        )
+
+    def test_confident_name_and_number_lock_when_the_hash_is_weak(self):
+        index = _index()
+        warp = np.full((560, 400, 3), 80, np.uint8)
+        detection = Detection(warp=warp, polygon=np.zeros((4, 2), np.float32), score=1.0)
+        local = FrameMatch(
+            "uncertain",
+            0.12,
+            Candidate(index.cards[1], 0.42),
+            [Candidate(index.cards[1], 0.42)],
+            detection=detection,
+        )
+        vision = VisionRead("Charizard", "Base", "4/102", "en", "", True)
+        with patch("cardwatch.gemini.gemini_key", return_value="test-key"), patch(
+            "cardwatch.gemini.read_card_vision", return_value=vision
+        ):
+            locked = apply_gemini_match(warp, index, local)
+        self.assertEqual(locked.status, "matched")
+        self.assertEqual(locked.best.card.id, "base1-4")
+
+    def test_429_rotates_and_does_not_disable_gemini(self):
+        import cardwatch.gemini as gemini
+
+        calls = []
+
+        def fake_generate(model, key, card_jpeg, region_jpeg):
+            calls.append(model)
+            if model == "gemini-3.5-flash-lite":
+                return 429, None, 5
+            return 200, {
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {
+                                    "text": '{"name":"Pikachu","set_name":"Base","collector_number":"58/102","language":"en","edition_note":""}'
+                                }
+                            ]
+                        }
+                    }
+                ]
+            }, 8
+
+        frame = np.full((80, 60, 3), 70, np.uint8)
+        gemini._models[:] = ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
+        gemini._started = True
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}), patch(
+            "cardwatch.gemini._generate", side_effect=fake_generate
+        ):
+            parsed = read_card_vision(frame, frame)
+        self.assertEqual(parsed.name, "Pikachu")
+        self.assertEqual(calls, ["gemini-3.5-flash-lite", "gemini-3.8-flash"])
+        self.assertTrue(gemini.ai_match_status().startswith("AI: on"))
 
 
 if __name__ == "__main__":

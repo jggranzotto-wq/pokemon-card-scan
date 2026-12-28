@@ -38,6 +38,7 @@ DEFAULTS = {
     "catalog_languages": "en,ja,zh-tw,zh-cn",
     "edition": "unlimited",
     "gemini_api_key": "",
+    "gemini_model": "",
 }
 
 

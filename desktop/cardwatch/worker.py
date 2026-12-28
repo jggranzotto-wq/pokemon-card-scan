@@ -46,6 +46,12 @@ def recognition_worker(commands: Queue, results: Queue) -> None:
     _attach_worker_stdio()
     limit_threads()
     session = WatchSession()
+    try:
+        from .gemini import ensure_gemini
+
+        ensure_gemini()
+    except Exception:
+        pass
     index = None
     capture = None
     region = None
@@ -137,6 +143,12 @@ def recognition_worker(commands: Queue, results: Queue) -> None:
                 f"ocr_crop={match.ocr_crop or '-'} ocr_name={match.ocr_name!r} "
                 f"ocr_number={match.ocr_number!r} status={match.status} conf={match.confidence:.2f} top={top}"
             )
+            try:
+                from .gemini import last_scan_log
+
+                log_line = f"{log_line} {last_scan_log()}"
+            except Exception:
+                pass
             try:
                 from .captures import save_scan_crop
 
