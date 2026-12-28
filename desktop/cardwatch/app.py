@@ -253,6 +253,7 @@ class MainWindow(QMainWindow):
         self._pending_fx = None
         self._region: tuple[int, int, int, int] | None = None
         self._quote_token = 0
+        self._scan_hotkey_at = 0.0
         self._fx_rate = None
         self._fx_label = ""
         self._fx_at = 0.0
@@ -542,6 +543,7 @@ class MainWindow(QMainWindow):
             return
         self.force = True
         self.frozen = False
+        self._scan_hotkey_at = time.monotonic()
         self.panel.name.setText("Identifying…")
         self._ensure_thread()
 
@@ -748,7 +750,7 @@ class MainWindow(QMainWindow):
             if match is not None:
                 self.panel.update_live(match)
             return
-        incoming = match.best.card
+        incoming = self._catalog_card(match.best.card)
         replace_override = (
             self.user_override
             and event == "new_lock"
@@ -776,11 +778,16 @@ class MainWindow(QMainWindow):
         else:
             show_new = event == "new_lock"
         if show_new:
-            printings = self.index.same_name(incoming.name)
-            self.panel.show_card(incoming, printings, match)
+            printings = [self._catalog_card(item) for item in self.index.same_name(incoming.name)]
+            self.panel.show_card(incoming, printings or [incoming], match)
             self._queue_image(incoming)
             self._queue_price(incoming)
+            self._log_shown_price(incoming)
         else:
+            if self.panel.card is not None and self.panel.card.id == incoming.id and incoming.prices and not self.panel.card.prices:
+                self.panel.card.prices = incoming.prices
+                self.panel.card.price_updated = incoming.price_updated
+                self.panel.card.price_source = incoming.price_source
             self.panel.update_live(match)
         if time.time() - self._fx_at > 12 * 60 * 60:
             self._refresh_fx()
@@ -797,7 +804,41 @@ class MainWindow(QMainWindow):
             return
         self.panel.pick_ranked(number)
 
+    def _catalog_card(self, card: CatalogCard) -> CatalogCard:
+        """Show the catalog row, including prices the worker copy may have missed."""
+        for stored in self.index.cards:
+            if stored.id == card.id:
+                if stored.prices and not card.prices:
+                    card.prices = stored.prices
+                    card.price_updated = stored.price_updated
+                    card.price_source = stored.price_source
+                    card.tcgplayer_url = stored.tcgplayer_url
+                return stored if stored.prices else card
+        return card
+
+    def _log_shown_price(self, card: CatalogCard) -> None:
+        from .pricing import pick_variant_price
+
+        variant = self.panel.variant_id() or "unlimited"
+        picked = pick_variant_price(card.prices, variant)
+        if picked is None and variant != "unlimited":
+            picked = pick_variant_price(card.prices, "unlimited")
+        if picked is not None:
+            log.info("price shown id=%s variant=%s market=%s", card.id, variant, picked["market"])
+            return
+        if self.panel.price_pending:
+            reason = "pending"
+        elif not card.prices:
+            reason = "no-stored-price"
+        else:
+            reason = "no-variant"
+        log.info("price missing id=%s reason=%s", card.id, reason)
+
     def _unlock(self) -> None:
+        # A scan hotkey must not be followed by a stray unlock that wipes the price.
+        if time.monotonic() - getattr(self, "_scan_hotkey_at", 0.0) < 1.0 and not self.manual.active:
+            log.info("unlock ignored right after scan")
+            return
         log.info("unlock: release pin and clear the result")
         self.manual.unlock()
         self.user_override = False
@@ -827,6 +868,7 @@ class MainWindow(QMainWindow):
             self.panel.card.price_source = card.price_source
             self.panel.price_pending = False
             self.panel._render()
+            self._log_shown_price(self.panel.card)
 
     def _queue_collectr(self, card: CatalogCard, grade: str) -> None:
         self._quote_token += 1

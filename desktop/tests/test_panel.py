@@ -64,6 +64,28 @@ class PanelTests(unittest.TestCase):
         panel.cad_toggle.setChecked(False)
         self.assertEqual(panel.cad.text(), "")
 
+    def test_gemini_lock_shows_unlimited_then_first_edition(self):
+        panel = PricePanel()
+        panel.set_edition("unlimited")
+        arbok = sample(
+            {"1stEdition": {"market": 17.07}, "unlimited": {"market": 9.1}},
+            rarity="Rare",
+        )
+        arbok.id = "gym2-25"
+        arbok.name = "Koga's Arbok"
+        panel.show_card(arbok, [arbok], FrameMatch("matched", 0.9, None))
+        self.assertIn("9.10", panel.headline_amount.text())
+        self.assertNotIn("17.07", panel.headline_amount.text())
+        panel.variant.setCurrentIndex(panel.variant.findData("1st edition"))
+        self.assertIn("17.07", panel.headline_amount.text())
+
+        kingdra = sample({"normal": {"market": 1.25}, "reverseHolofoil": {"market": 4.5}}, rarity="Rare")
+        kingdra.id = "ecard2-19"
+        kingdra.name = "Kingdra"
+        panel.set_edition("unlimited")
+        panel.show_card(kingdra, [kingdra], FrameMatch("matched", 0.9, None))
+        self.assertIn("1.25", panel.headline_amount.text())
+
 
 if __name__ == "__main__":
     unittest.main()

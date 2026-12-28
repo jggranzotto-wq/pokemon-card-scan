@@ -30,6 +30,16 @@ def _card(card_id: str, name: str, number: str, total: str, set_name: str, langu
     )
 
 
+def _nidoking_index() -> CardIndex:
+    cards = [
+        _card("base1-11", "Nidoking", "11", "102", "Base"),
+        _card("ecard1-74", "Nidoking", "74", "165", "Expedition Base Set"),
+        _card("ecard2-24", "Nidoking", "24", "147", "Aquapolis"),
+    ]
+    images = [np.full((560, 400, 3), 40 + i * 30, np.uint8) for i in range(len(cards))]
+    return CardIndex(cards, [compute_features(image) for image in images])
+
+
 def _index() -> CardIndex:
     cards = [
         _card("base1-4", "Charizard", "4", "102", "Base"),
@@ -63,6 +73,23 @@ class GeminiTests(unittest.TestCase):
         )
         self.assertIsNotNone(card)
         self.assertEqual(card.id, "base1-4")
+
+    def test_gemini_set_beats_the_base_set_nidoking(self):
+        card = map_vision_card(
+            _nidoking_index(),
+            VisionRead("Nidoking", "Expedition Base Set", "74/147", "en", "", True),
+        )
+        self.assertIsNotNone(card)
+        self.assertEqual(card.id, "ecard1-74")
+        self.assertNotEqual(card.set_id, "base1")
+        missing = map_vision_card(
+            CardIndex(
+                [_card("base1-11", "Nidoking", "11", "102", "Base")],
+                [compute_features(np.full((560, 400, 3), 40, np.uint8))],
+            ),
+            VisionRead("Nidoking", "Expedition Base Set", "74/147", "en", "", True),
+        )
+        self.assertIsNone(missing)
 
     def test_japanese_read_does_not_take_the_english_printing(self):
         card = map_vision_card(

@@ -511,6 +511,22 @@ def identify_frame(frame, index: CardIndex, *, ocr: bool = False, fast: bool = F
     return apply_gemini_match(frame, index, local)
 
 
+def _vision_set_matches(card: CatalogCard, set_name: str) -> bool:
+    wanted = " ".join((set_name or "").casefold().replace("-", " ").split())
+    have = " ".join(f"{card.set_name} {card.set_id}".casefold().replace("-", " ").split())
+    if not wanted:
+        return False
+    card_set = " ".join((card.set_name or "").casefold().split())
+    if wanted == card_set or wanted == " ".join((card.set_id or "").casefold().split()):
+        return True
+    # "Base" must not match "Expedition Base Set" just because the word base appears.
+    if card_set and card_set not in {"base", "set"} and (card_set == wanted or wanted.startswith(card_set + " ") or wanted.endswith(" " + card_set)):
+        return True
+    skip = {"base", "set", "the", "pokemon", "tcg"}
+    tokens = [token for token in wanted.split() if token not in skip]
+    return bool(tokens) and all(token in have for token in tokens)
+
+
 def _language_ok(card: CatalogCard, language: str) -> bool:
     card_language = (getattr(card, "language", "") or "en").casefold()
     if language == "ja":
@@ -537,32 +553,36 @@ def map_vision_card(index: CardIndex, vision) -> CatalogCard | None:
             number = str(int(raw))
         else:
             number = raw
-    query = " ".join(part for part in (name, vision.set_name, number) if part)
-    hits = index.search_text(query, limit=12)
+    hits = [card for card in index.same_name(name)]
     if not hits:
-        hits = [card for card in index.same_name(name)]
+        query = " ".join(part for part in (name, vision.set_name, number) if part)
+        hits = index.search_text(query, limit=12)
     language = (vision.language or "").strip().casefold()
     filtered = [card for card in hits if _language_ok(card, language)]
     if language in {"ja", "zh"} and not filtered:
         return None
     pool = filtered or hits
+    # Gemini's set beats a local OCR number. "Expedition Base Set" is ecard1.
+    set_name = (vision.set_name or "").strip()
+    if set_name:
+        named_set = [card for card in pool if _vision_set_matches(card, set_name)]
+        if named_set:
+            pool = named_set
+        elif number:
+            # The named set has no printing of this card. Do not fall back to another set.
+            return None
     if number:
         numbered = [card for card in pool if numbers_match(card.number, number)]
         if total.isdigit():
-            exact = [card for card in numbered if str(card.printed_total) == str(int(total))]
+            exact = [card for card in numbered if str(card.printed_total).lstrip("0") == str(int(total))]
             if exact:
                 numbered = exact
         if numbered:
             pool = numbered
-    set_name = (vision.set_name or "").casefold()
-    if set_name:
-        named_set = [
-            card
-            for card in pool
-            if set_name in (card.set_name or "").casefold() or set_name in (card.set_id or "").casefold()
-        ]
-        if named_set:
-            pool = named_set
+        elif set_name and len(pool) == 1:
+            pass
+        elif set_name:
+            return pool[0] if len({card.set_id for card in pool}) == 1 and len(pool) == 1 else None
     name_hits = [card for card in pool if names_agree(name, card.name) or card.name.casefold() == name.casefold()]
     if not name_hits:
         name_hits = [
@@ -938,11 +958,14 @@ class WatchSession:
 
     def consider(self, match: FrameMatch, *, sharpness: float = 100.0, force: bool = False) -> tuple[FrameMatch, str]:
         self.history.append(match)
-        if match.note.startswith("Gemini"):
+        if match.note.startswith("Gemini") and match.best is not None:
             self.held = match
             self.held_at = time.monotonic()
             self.misses = 0
-            return match, "hold"
+            self.locked_id = match.best.card.id
+            self.cards[match.best.card.id] = match.best.card
+            self.locked_confidence = match.confidence
+            return match, "new_lock"
         if match.best is None or match.status == "no_card":
             self.misses += 1
             # A blank or full-region frame must not wipe a card that just matched.

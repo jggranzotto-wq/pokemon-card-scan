@@ -49,6 +49,39 @@ GRADES = [
     "CGC 9",
 ]
 
+TCGDEX_VARIANT_KEYS = {
+    "1st-edition": "1stEdition",
+    "1st-edition-holofoil": "1stEditionHolofoil",
+    "unlimited-holofoil": "unlimitedHolofoil",
+    "reverse-holofoil": "reverseHolofoil",
+    "holo": "holofoil",
+}
+
+
+def normalize_price_map(prices: dict | None) -> dict:
+    """Accept pokemontcg.io rows and TCGdex kebab-case rows as one price table."""
+    if not isinstance(prices, dict):
+        return {}
+    cleaned: dict[str, dict] = {}
+    for key, row in prices.items():
+        if not isinstance(row, dict):
+            continue
+        market = row.get("market")
+        if not isinstance(market, (int, float)):
+            market = row.get("marketPrice")
+        if not isinstance(market, (int, float)) or not market > 0:
+            continue
+        mapped = TCGDEX_VARIANT_KEYS.get(str(key), str(key))
+        cleaned[mapped] = {
+            "market": float(market),
+            "low": row.get("low", row.get("lowPrice")),
+            "mid": row.get("mid", row.get("midPrice")),
+            "high": row.get("high", row.get("highPrice")),
+            "currency": row.get("currency") or "USD",
+        }
+    return cleaned
+
+
 PREFERRED: dict[str, list[str]] = {
     "1st edition holo": ["1stEditionHolofoil", "1stEdition", "1st-edition-holofoil", "1st-edition"],
     "1st edition": ["1stEditionNormal", "1stEdition", "1stEditionHolofoil", "1st-edition", "1st-edition-holofoil"],
@@ -150,6 +183,7 @@ def _positive(row: dict | None) -> float | None:
 
 def pick_variant_price(prices: dict | None, variant: str | None) -> dict | None:
     """Match the web app: a reverse-holo request never borrows a holo price."""
+    prices = normalize_price_map(prices)
     if not prices:
         return None
     normalized = normalize_variant(variant)
@@ -330,7 +364,26 @@ def prices_from_tcgdex(body: object) -> tuple[dict, str]:
                 "mid": float(row["midPrice"]) if isinstance(row.get("midPrice"), (int, float)) else None,
                 "high": float(row["highPrice"]) if isinstance(row.get("highPrice"), (int, float)) else None,
             }
-    return prices, updated
+    top = (body.get("pricing") or {}).get("tcgplayer") if isinstance(body.get("pricing"), dict) else None
+    if isinstance(top, dict):
+        if top.get("updated") and not updated:
+            updated = str(top["updated"])[:10]
+        for key, row in top.items():
+            if key in {"unit", "updated"} or not isinstance(row, dict):
+                continue
+            market = row.get("marketPrice")
+            if not isinstance(market, (int, float)) or not market > 0:
+                continue
+            prices.setdefault(
+                key,
+                {
+                    "market": float(market),
+                    "low": float(row["lowPrice"]) if isinstance(row.get("lowPrice"), (int, float)) else None,
+                    "mid": float(row["midPrice"]) if isinstance(row.get("midPrice"), (int, float)) else None,
+                    "high": float(row["highPrice"]) if isinstance(row.get("highPrice"), (int, float)) else None,
+                },
+            )
+    return normalize_price_map(prices), updated
 
 
 def cardmarket_prices(body: object) -> tuple[dict, str]:

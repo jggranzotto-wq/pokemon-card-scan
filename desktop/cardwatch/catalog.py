@@ -417,23 +417,7 @@ def refresh_card_price(card: CatalogCard, api_key: str = "") -> CatalogCard:
             card.price_updated = time.strftime("%Y-%m-%d")
         _log_price_fetch(card, "tcgdex", 200 if body else 0, started)
         return card
-    headers = _headers(api_key)
-    try:
-        body = get_json(f"{POKEMON_TCG}/cards/{quote(card.id, safe='')}", headers=headers, attempts=2, timeout=12)
-        http = 200
-        source = "pokemontcg.io"
-        if isinstance(body, dict) and isinstance(body.get("data"), dict):
-            prices, updated, url = clean_tcgplayer_prices(body["data"].get("tcgplayer"))
-            if prices:
-                card.prices = prices
-                card.price_updated = updated or time.strftime("%Y-%m-%d")
-                card.price_source = "pokemontcg.io"
-                card.tcgplayer_url = url or card.tcgplayer_url
-                _log_price_fetch(card, source, http, started)
-                return card
-    except Exception as exc:
-        http = _http_from_error(exc)
-        source = "pokemontcg.io"
+    # pokemontcg.io is returning HTTP 500, so the free TCGdex snapshot goes first.
     for dex_id in [card.dex_id, card.id]:
         if not dex_id:
             continue
@@ -451,6 +435,22 @@ def refresh_card_price(card: CatalogCard, api_key: str = "") -> CatalogCard:
             _log_price_fetch(card, source, http, started)
             return card
     _tcgdex_by_name(card)
+    if not card.prices:
+        headers = _headers(api_key)
+        try:
+            body = get_json(f"{POKEMON_TCG}/cards/{quote(card.id, safe='')}", headers=headers, attempts=2, timeout=12)
+            http = 200
+            source = "pokemontcg.io"
+            if isinstance(body, dict) and isinstance(body.get("data"), dict):
+                prices, updated, url = clean_tcgplayer_prices(body["data"].get("tcgplayer"))
+                if prices:
+                    card.prices = prices
+                    card.price_updated = updated or time.strftime("%Y-%m-%d")
+                    card.price_source = "pokemontcg.io"
+                    card.tcgplayer_url = url or card.tcgplayer_url
+        except Exception as exc:
+            http = _http_from_error(exc)
+            source = "pokemontcg.io"
     if card.prices and not card.price_updated:
         card.price_updated = time.strftime("%Y-%m-%d")
     elif not card.prices:

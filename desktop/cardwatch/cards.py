@@ -335,7 +335,9 @@ def load_index(path: str) -> CardIndex:
         try:
             parsed = json.loads(row["prices_json"] or "{}")
             if isinstance(parsed, dict):
-                prices = parsed
+                from .pricing import normalize_price_map
+
+                prices = normalize_price_map(parsed)
         except json.JSONDecodeError:
             prices = {}
         cards.append(
