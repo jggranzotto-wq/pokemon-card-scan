@@ -558,9 +558,39 @@ def _remember_skip(connection, meta: dict, source: str, note: str) -> None:
     log.warning("skipped set %s (%s): %s", meta.get("id"), meta.get("name"), note)
 
 
-def _fetch_price_rows(set_id: str, api_key: str) -> list[tuple[str, str, str, str]]:
+def _fetch_tcgdex_price_rows(cards: list[tuple[str, str]]) -> list[tuple[str, str, str, str, str]]:
+    """Price cards from the free TCGdex snapshot when pokemontcg.io is down."""
+    found: list[tuple[str, str, str, str, str]] = []
+    for card_id, dex_id in cards:
+        for candidate in (dex_id, card_id):
+            if not candidate:
+                continue
+            try:
+                body = get_json(f"{TCGDEX}/cards/{quote(candidate, safe='.-')}", attempts=2, timeout=12)
+            except Exception:
+                continue
+            prices, updated = prices_from_tcgdex(body)
+            if prices:
+                found.append((card_id, json.dumps(prices), updated, "", "tcgdex"))
+                break
+        time.sleep(0.05)
+    return found
+
+
+def _fetch_price_rows(set_id: str, api_key: str, cards: list[tuple[str, str]] | None = None) -> list[tuple[str, str, str, str, str]]:
+    try:
+        rows = _fetch_pokemontcg_price_rows(set_id, api_key)
+    except Exception as exc:
+        log.warning("pokemontcg prices skipped for %s: %s", set_id, exc)
+        rows = []
+    if rows:
+        return rows
+    return _fetch_tcgdex_price_rows(cards or [])
+
+
+def _fetch_pokemontcg_price_rows(set_id: str, api_key: str) -> list[tuple[str, str, str, str, str]]:
     headers = _headers(api_key)
-    found: list[tuple[str, str, str, str]] = []
+    found: list[tuple[str, str, str, str, str]] = []
     page = 1
     while page <= 6:
         params = {"q": f"set.id:{set_id}", "pageSize": "250", "page": str(page)}
@@ -574,7 +604,7 @@ def _fetch_price_rows(set_id: str, api_key: str) -> list[tuple[str, str, str, st
             prices, price_updated, url = clean_tcgplayer_prices(raw.get("tcgplayer"))
             if not prices:
                 continue
-            found.append((str(raw["id"]), json.dumps(prices), price_updated, url))
+            found.append((str(raw["id"]), json.dumps(prices), price_updated, url, "pokemontcg.io"))
         total = int(body.get("totalCount") or 0)
         if len(batch) < 250 or page * 250 >= total:
             break
@@ -592,8 +622,21 @@ def _refresh_prices(connection, *, api_key: str, workers: int, cancel: threading
     if not price_sets:
         return 0
     updated = 0
+    missing = {
+        set_id: connection.execute(
+            """
+            SELECT id, COALESCE(dex_id, '') FROM cards
+            WHERE set_id=? AND (prices_json IS NULL OR prices_json='{}')
+            """,
+            (set_id,),
+        ).fetchall()
+        for set_id in price_sets
+    }
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = {pool.submit(_fetch_price_rows, set_id, api_key): set_id for set_id in price_sets}
+        futures = {
+            pool.submit(_fetch_price_rows, set_id, api_key, missing.get(set_id) or []): set_id
+            for set_id in price_sets
+        }
         done = 0
         for future in as_completed(futures):
             set_id = futures[future]
@@ -606,14 +649,14 @@ def _refresh_prices(connection, *, api_key: str, workers: int, cancel: threading
                 log.warning("prices skipped for %s: %s", set_id, exc)
                 report(done, len(price_sets), f"Prices · {set_id} skipped")
                 continue
-            for card_id, prices_json, price_updated, url in rows:
+            for card_id, prices_json, price_updated, url, source in rows:
                 cursor = connection.execute(
                     """
                     UPDATE cards
-                    SET prices_json=?, price_updated=?, price_source='pokemontcg.io', tcgplayer_url=?
+                    SET prices_json=?, price_updated=?, price_source=?, tcgplayer_url=?
                     WHERE id=? AND (prices_json IS NULL OR prices_json='{}')
                     """,
-                    (prices_json, price_updated, url, card_id),
+                    (prices_json, price_updated, source, url, card_id),
                 )
                 if cursor.rowcount and cursor.rowcount > 0:
                     updated += cursor.rowcount
