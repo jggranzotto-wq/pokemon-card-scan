@@ -463,13 +463,44 @@ def read_card_vision(card_bgr: np.ndarray, region_bgr: np.ndarray | None = None,
             if model in _models:
                 _rotate_model()
             continue
-        if status == 429:
-            _rotate_model()
-            _backoff_until = time.monotonic() + BACKOFF_SECONDS
-            continue
-        if status == 0:
-            _set_scan(f"gemini model={model} http=0 latency={latency} pick=none agree=false")
-            _set_scan("gemini skipped reason=offline")
+        if status in {429, 503, 0}:
+            log.info("gemini attempt model=%s http=%s latency=%s", model, status, latency)
+            time.sleep(1.5)
+            _call_times.append(time.monotonic())
+            status, payload, latency = _generate(model, key, card_jpeg, region_jpeg)
+            log.info("gemini attempt model=%s http=%s latency=%s retry=1", model, status, latency)
+            if status == 200 and payload:
+                parsed = parse_vision_json(_response_text(payload))
+                raw = (
+                    f"name={parsed.name!r} number={parsed.collector_number!r} set={parsed.set_name!r} "
+                    f"language={parsed.language!r} confidence={parsed.confidence:.2f}"
+                )
+                if parsed.available and parsed.name:
+                    _cache[digest] = parsed
+                    _set_scan(f"gemini model={model} http=200 latency={latency} {raw} pick=pending agree=pending")
+                    return parsed
+            fallback = stronger_flash_model()
+            if fallback and fallback != model:
+                log.info("gemini attempt model=%s http=fallback latency=0", fallback)
+                status, payload, latency = _generate(fallback, key, card_jpeg, region_jpeg)
+                log.info("gemini attempt model=%s http=%s latency=%s", fallback, status, latency)
+                if status == 200 and payload:
+                    parsed = parse_vision_json(_response_text(payload))
+                    raw = (
+                        f"name={parsed.name!r} number={parsed.collector_number!r} set={parsed.set_name!r} "
+                        f"language={parsed.language!r} confidence={parsed.confidence:.2f}"
+                    )
+                    if parsed.available and parsed.name:
+                        _cache[digest] = parsed
+                        _set_scan(f"gemini model={fallback} http=200 latency={latency} {raw} pick=pending agree=pending")
+                        return parsed
+            if status == 429:
+                _backoff_until = time.monotonic() + BACKOFF_SECONDS
+                _set_scan("gemini skipped reason=quota")
+            elif status == 0:
+                _set_scan("gemini skipped reason=offline")
+            else:
+                _set_scan(f"gemini skipped reason=error:http_{status}")
             return None
         _set_scan(f"gemini skipped reason=error:http_{status}")
         return None

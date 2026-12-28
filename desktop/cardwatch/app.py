@@ -372,17 +372,8 @@ class MainWindow(QMainWindow):
             },
         )
 
-        ok, ocr_label = ocr_engine_status()
-        log.info(ocr_label)
-        from .gemini import ensure_gemini
-
-        self.ai_label.setText(ensure_gemini())
-        from .embed import start_model_download
-
-        start_model_download()
-        if not ok:
-            self._notify(ocr_label, seconds=30)
-            self.catalog_label.setStyleSheet("color:#ff8d8d;")
+        self._ocr_status = None
+        threading.Thread(target=self._startup_background, name="cardwatch-startup", daemon=True).start()
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._poll)
         self.timer.start(100)
@@ -404,6 +395,19 @@ class MainWindow(QMainWindow):
                 QTimer.singleShot(0, self._ask_reselect)
         self._restore_layout()
         self._layout_ready = True
+
+    def _startup_background(self) -> None:
+        ok, ocr_label = ocr_engine_status()
+        log.info(ocr_label)
+        from .gemini import ensure_gemini
+        from .embed import start_warmup
+
+        status = ensure_gemini()
+        start_warmup(self.index)
+        from .catalog import start_price_backfill
+
+        start_price_backfill(setting(self.config, "pokemon_tcg_api_key"))
+        self._ocr_status = (ok, ocr_label, status)
 
     def _load_index(self) -> CardIndex:
         path = catalog_path()
@@ -670,6 +674,13 @@ class MainWindow(QMainWindow):
             self.catalog_label.setText(self._notice)
         else:
             self.catalog_label.setText(self._catalog_text())
+        if self._ocr_status is not None:
+            ok, ocr_label, status = self._ocr_status
+            self._ocr_status = None
+            self.ai_label.setText(status)
+            if not ok:
+                self._notify(ocr_label, seconds=30)
+                self.catalog_label.setStyleSheet("color:#ff8d8d;")
         if self.running:
             self.watch_button.setText("Stop watching")
         elif not self.frozen:
@@ -814,6 +825,7 @@ class MainWindow(QMainWindow):
             self.panel.card.prices = card.prices
             self.panel.card.price_updated = card.price_updated
             self.panel.card.price_source = card.price_source
+            self.panel.price_pending = False
             self.panel._render()
 
     def _queue_collectr(self, card: CatalogCard, grade: str) -> None:
@@ -836,20 +848,23 @@ class MainWindow(QMainWindow):
         QThreadPool.globalInstance().start(_NetJob(work))
 
     def _queue_price(self, card: CatalogCard) -> None:
-        if card.prices:
+        from .catalog import price_needs_fetch, store_card_price
+
+        if not price_needs_fetch(card):
             return
         api_key = setting(self.config, "pokemon_tcg_api_key")
+        self.panel.price_pending = True
+        self.panel._render()
 
         def work() -> None:
             clone = replace(card, prices=dict(card.prices))
             try:
                 refresh_card_price(clone, api_key)
+                store_card_price(clone)
             except Exception:
                 log.exception("price refresh")
-                return
-            if clone.prices:
-                with self._state_lock:
-                    self._pending_price = clone
+            with self._state_lock:
+                self._pending_price = clone
 
         QThreadPool.globalInstance().start(_NetJob(work))
 

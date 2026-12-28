@@ -169,6 +169,9 @@ class PricingTests(unittest.TestCase):
         )
         self.assertEqual(picked["market"], 12)
         self.assertNotEqual(picked["key"], "1stEditionHolofoil")
+        tcgdex = {"1st-edition": {"market": 35.49}, "unlimited": {"market": 24.78}}
+        self.assertEqual(pick_variant_price(tcgdex, "unlimited")["market"], 24.78)
+        self.assertEqual(pick_variant_price(tcgdex, "1st edition")["market"], 35.49)
 
     def test_collection_payload_uses_tracker_fields(self):
         payload = collection_payload(card(), "holo", "PSA 10")

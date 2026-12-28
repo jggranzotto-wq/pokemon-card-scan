@@ -45,6 +45,47 @@ def ensure_model(progress=None) -> Path | None:
         return None
 
 
+_warm_started = False
+
+
+def warm_embeddings(index=None) -> None:
+    """Build missing CLIP vectors off the scan path."""
+    log.info("warmup start")
+    try:
+        if ensure_model() is None:
+            log.info("warmup finish reason=no_model")
+            return
+        if index is None:
+            log.info("warmup finish reason=no_index")
+            return
+        built = 0
+        for card in index.cards:
+            path = embedding_cache_path(card.id)
+            if path.is_file():
+                continue
+            from .artwork import load_art
+
+            art = load_art(card.id, card.image_small or card.image_large, cache_only=True)
+            if art is None:
+                continue
+            vector = embed_bgr(art)
+            if vector is None:
+                continue
+            np.save(path, vector)
+            built += 1
+        log.info("warmup finish built=%s", built)
+    except Exception:
+        log.exception("warmup finish reason=error")
+
+
+def start_warmup(index=None) -> None:
+    global _warm_started
+    if _warm_started:
+        return
+    _warm_started = True
+    threading.Thread(target=warm_embeddings, args=(index,), name="cardwatch-warmup", daemon=True).start()
+
+
 def start_model_download() -> None:
     global _download_started
     if _download_started:
@@ -99,15 +140,8 @@ def card_embedding(card_id: str, image_url: str, *, cache_only: bool = False) ->
     if path.is_file():
         return np.load(path)
     if cache_only:
-        from .artwork import load_art
-
-        art = load_art(card_id, image_url, cache_only=True)
-        if art is None:
-            return None
-        vector = embed_bgr(art)
-        if vector is not None:
-            np.save(path, vector)
-        return vector
+        # Scans only read embeddings that warm-up already wrote.
+        return None
     if not image_url:
         return None
     try:

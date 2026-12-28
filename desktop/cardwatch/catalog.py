@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import logging
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Callable
 from urllib.parse import quote, urlencode
@@ -364,9 +365,44 @@ def _apply_localized_price(card: CatalogCard, body: object) -> bool:
     return True
 
 
+def price_needs_fetch(card: CatalogCard) -> bool:
+    """Missing or undated prices are fetched again. A dated snapshot is kept."""
+    return not card.prices or not (card.price_updated or "").strip()
+
+
+def store_card_price(card: CatalogCard) -> None:
+    from .config import catalog_path
+
+    path = catalog_path()
+    if not path.is_file():
+        return
+    connection = open_db(str(path))
+    try:
+        connection.execute(
+            """
+            UPDATE cards
+            SET prices_json=?, price_updated=?, price_source=?, tcgplayer_url=?
+            WHERE id=?
+            """,
+            (
+                json.dumps(card.prices or {}),
+                card.price_updated or "",
+                card.price_source or "",
+                card.tcgplayer_url or "",
+                card.id,
+            ),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+
 def refresh_card_price(card: CatalogCard, api_key: str = "") -> CatalogCard:
     """Fill a missing price from pokemontcg.io, then from TCGdex. Keeps a real snapshot only."""
-    if card.prices:
+    started = time.perf_counter()
+    source = "none"
+    http = 0
+    if card.prices and (card.price_updated or "").strip():
         return card
     language = getattr(card, "language", "") or "en"
     if language not in {"", "en"}:
@@ -377,31 +413,99 @@ def refresh_card_price(card: CatalogCard, api_key: str = "") -> CatalogCard:
         except Exception:
             body = None
         _apply_localized_price(card, body)
+        if not card.price_updated:
+            card.price_updated = time.strftime("%Y-%m-%d")
+        _log_price_fetch(card, "tcgdex", 200 if body else 0, started)
         return card
     headers = _headers(api_key)
     try:
         body = get_json(f"{POKEMON_TCG}/cards/{quote(card.id, safe='')}", headers=headers, attempts=2, timeout=12)
+        http = 200
+        source = "pokemontcg.io"
         if isinstance(body, dict) and isinstance(body.get("data"), dict):
             prices, updated, url = clean_tcgplayer_prices(body["data"].get("tcgplayer"))
             if prices:
                 card.prices = prices
-                card.price_updated = updated
+                card.price_updated = updated or time.strftime("%Y-%m-%d")
                 card.price_source = "pokemontcg.io"
                 card.tcgplayer_url = url or card.tcgplayer_url
+                _log_price_fetch(card, source, http, started)
                 return card
-    except Exception:
-        pass
+    except Exception as exc:
+        http = _http_from_error(exc)
+        source = "pokemontcg.io"
     for dex_id in [card.dex_id, card.id]:
         if not dex_id:
             continue
         try:
             body = get_json(f"{TCGDEX}/cards/{quote(dex_id, safe='.-')}", attempts=2, timeout=12)
-        except Exception:
+            http = 200
+            source = "tcgdex"
+        except Exception as exc:
+            http = _http_from_error(exc)
+            source = "tcgdex"
             continue
         if _apply_tcgdex_prices(card, body):
+            if not card.price_updated:
+                card.price_updated = time.strftime("%Y-%m-%d")
+            _log_price_fetch(card, source, http, started)
             return card
     _tcgdex_by_name(card)
+    if card.prices and not card.price_updated:
+        card.price_updated = time.strftime("%Y-%m-%d")
+    elif not card.prices:
+        card.price_updated = time.strftime("%Y-%m-%d")
+        card.price_source = source if source != "none" else "pokemontcg.io"
+    _log_price_fetch(card, source, http, started)
     return card
+
+
+def _http_from_error(exc: Exception) -> int:
+    text = str(exc)
+    for token in text.split():
+        if token.isdigit() and len(token) == 3:
+            return int(token)
+    return 0
+
+
+def _log_price_fetch(card: CatalogCard, source: str, http: int, started: float) -> None:
+    result = "priced" if card.prices else "empty"
+    log.info(
+        "price fetch id=%s source=%s http=%s ms=%s result=%s",
+        card.id,
+        source,
+        http,
+        int((time.perf_counter() - started) * 1000),
+        result,
+    )
+
+
+def start_price_backfill(api_key: str = "") -> None:
+    """Fill sets with prices_checked=0 without blocking identification."""
+
+    def work() -> None:
+        from .config import catalog_path
+
+        path = catalog_path()
+        if not path.is_file():
+            return
+        log.info("price backfill start")
+        connection = open_db(str(path))
+        try:
+            updated = _refresh_prices(
+                connection,
+                api_key=api_key,
+                workers=1,
+                cancel=None,
+                report=lambda *_args: None,
+            )
+            log.info("price backfill finish updated=%s", updated)
+        except Exception:
+            log.exception("price backfill finish reason=error")
+        finally:
+            connection.close()
+
+    threading.Thread(target=work, name="cardwatch-price-backfill", daemon=True).start()
 
 
 def _finished_set_ids(connection) -> set[str]:

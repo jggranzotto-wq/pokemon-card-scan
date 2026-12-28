@@ -217,6 +217,40 @@ class GeminiTests(unittest.TestCase):
         self.assertEqual(locked.status, "matched")
         self.assertEqual(locked.best.card.id, "base1-4")
 
+    def test_503_retries_then_falls_back_to_flash(self):
+        import cardwatch.gemini as gemini
+
+        calls = []
+
+        def fake_generate(model, key, card_jpeg, region_jpeg):
+            calls.append(model)
+            if model == "gemini-3.5-flash-lite":
+                return 503, None, 20
+            return 200, {
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {
+                                    "text": '{"name":"Pikachu","set_name":"Base","collector_number":"58/102","language":"en","edition_note":"","confidence":0.9}'
+                                }
+                            ]
+                        }
+                    }
+                ]
+            }, 30
+
+        frame = np.full((80, 60, 3), 70, np.uint8)
+        gemini._models[:] = ["gemini-3.5-flash-lite", "gemini-3.5-flash"]
+        gemini._started = True
+        gemini._status = "AI: on (gemini-3.5-flash-lite)"
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}), patch(
+            "cardwatch.gemini._generate", side_effect=fake_generate
+        ), patch("cardwatch.gemini.time.sleep"):
+            parsed = read_card_vision(frame, frame)
+        self.assertEqual(parsed.name, "Pikachu")
+        self.assertEqual(calls, ["gemini-3.5-flash-lite", "gemini-3.5-flash-lite", "gemini-3.5-flash"])
+
     def test_429_rotates_and_does_not_disable_gemini(self):
         import cardwatch.gemini as gemini
 
@@ -243,12 +277,13 @@ class GeminiTests(unittest.TestCase):
         frame = np.full((80, 60, 3), 70, np.uint8)
         gemini._models[:] = ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
         gemini._started = True
+        gemini._status = "AI: on (gemini-3.5-flash-lite)"
         with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}), patch(
             "cardwatch.gemini._generate", side_effect=fake_generate
-        ):
+        ), patch("cardwatch.gemini.time.sleep"):
             parsed = read_card_vision(frame, frame)
         self.assertEqual(parsed.name, "Pikachu")
-        self.assertEqual(calls, ["gemini-3.5-flash-lite", "gemini-3.8-flash"])
+        self.assertEqual(calls, ["gemini-3.5-flash-lite", "gemini-3.5-flash-lite", "gemini-3.8-flash"])
         self.assertTrue(gemini.ai_match_status().startswith("AI: on"))
 
 

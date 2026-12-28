@@ -74,6 +74,12 @@ def recognition_worker(commands: Queue, results: Queue) -> None:
             if kind == "index":
                 index = load_index(command[1]) if command[1] else None
                 session.reset()
+                try:
+                    from .embed import start_warmup
+
+                    start_warmup(index)
+                except Exception:
+                    pass
             elif kind == "region":
                 region = command[1]
                 if capture is not None:

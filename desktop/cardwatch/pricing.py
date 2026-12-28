@@ -50,8 +50,8 @@ GRADES = [
 ]
 
 PREFERRED: dict[str, list[str]] = {
-    "1st edition holo": ["1stEditionHolofoil", "1stEdition"],
-    "1st edition": ["1stEditionNormal", "1stEdition", "1stEditionHolofoil"],
+    "1st edition holo": ["1stEditionHolofoil", "1stEdition", "1st-edition-holofoil", "1st-edition"],
+    "1st edition": ["1stEditionNormal", "1stEdition", "1stEditionHolofoil", "1st-edition", "1st-edition-holofoil"],
     "reverse holo": ["reverseHolofoil"],
     "holo": ["holofoil", "unlimitedHolofoil"],
     "shadowless": ["1stEditionHolofoil", "holofoil"],
@@ -66,6 +66,8 @@ PRINTING_LABELS = {
     "1stEditionHolofoil": "1st edition holofoil",
     "1stEditionNormal": "1st edition",
     "1stEdition": "1st edition",
+    "1st-edition": "1st edition",
+    "1st-edition-holofoil": "1st edition holofoil",
     "unlimitedHolofoil": "Unlimited holofoil",
     "unlimited": "Unlimited",
     "normal": "Normal",

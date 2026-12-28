@@ -176,6 +176,7 @@ class PricePanel(QWidget):
         self._searching = False
         self._edition = "unlimited"
         self.manual_locked = False
+        self.price_pending = False
         self._placeholder = _placeholder_icon()
         self._thumb_jobs: set[str] = set()
         self.thumb_ready.connect(self._apply_thumb)
@@ -729,7 +730,12 @@ class PricePanel(QWidget):
         if view is None:
             return
         self.headline_title.setText(view.headline_title)
-        self.headline_amount.setText(view.headline_amount)
+        if self.price_pending and not card.prices:
+            self.headline_amount.setText("Looking up price…")
+        elif not card.prices and (card.price_updated or "").strip():
+            self.headline_amount.setText("No price available")
+        else:
+            self.headline_amount.setText(view.headline_amount)
         self.headline_detail.setText(view.headline_detail)
         self.headline_detail.setVisible(bool(view.headline_detail))
         cad_line = view.cad_line if self._show_cad else ""
