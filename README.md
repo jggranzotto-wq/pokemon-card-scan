@@ -14,6 +14,10 @@ The home screen totals each source on its own, in **US$** and an estimated **CA$
 
 The Android package is still **TCG Card Scan**, `com.midnightman.cardscan`. Install the site as a PWA, or build the Capacitor wrapper. The wrapper is a static UI that calls a hosted Next.js server.
 
+## Windows live watcher
+
+[CardWatch](desktop/README.md) is a Windows app that watches a screen region (a Whatnot video in Chrome, for example) and prices the card in frame without a button press. It keeps a local fingerprint of the free English catalog, shows confidence and alternatives, and uses the same TCGPlayer printing rules as this site. Collectr stays **Not connected** until `COLLECTR_API_KEY` is set, and it is read from the official API only. Build and install notes, including the GitHub Actions exe, are in `desktop/README.md`.
+
 ## Run it
 
 ```bash
