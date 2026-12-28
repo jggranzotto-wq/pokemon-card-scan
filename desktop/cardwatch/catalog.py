@@ -592,6 +592,13 @@ def tcgdex_ids_for(card: CatalogCard) -> list[str]:
         mapped = f"{set_id}-{card.number or match.group(3)}"
         if mapped not in found:
             found.append(mapped)
+    mega = re.fullmatch(r"me(\d+)-(.+)", card.id or "")
+    if mega:
+        set_id = f"me{int(mega.group(1)):02d}"
+        number = card.number or mega.group(2)
+        for candidate in (f"{set_id}-{number}", f"{set_id}-{number.zfill(3)}" if number.isdigit() else ""):
+            if candidate and candidate not in found:
+                found.append(candidate)
     return found
 
 

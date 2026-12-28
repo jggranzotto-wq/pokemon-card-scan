@@ -512,10 +512,26 @@ def identify_frame(frame, index: CardIndex, *, ocr: bool = False, fast: bool = F
             winner.status = "uncertain"
             winner.confidence = min(max(winner.confidence, 0.28), 0.45)
     local = confirm_named_match(winner, index.all_names() if ocr else None)
+    from .gemini import gemini_key
+
+    if gemini_key() and local.status == "matched":
+        # No Gemini name means the picture is only a guess. Show the top 3.
+        local.status = "uncertain"
+        local.confidence = min(local.confidence, 0.62)
+        local.alternatives = (local.alternatives or ([local.best] if local.best else []))[:3]
+        local.note = local.note or "Uncertain. Pick one."
     return apply_gemini_match(frame, index, local)
 
 
 def _vision_set_matches(card: CatalogCard, set_name: str) -> bool:
+    aliases = {
+        "sun moon": "sm1",
+        "sun base": "sm1",
+        "sun and moon": "sm1",
+    }
+    alias = aliases.get(" ".join((set_name or "").casefold().replace("&", " ").replace("-", " ").split()))
+    if alias and (card.set_id or "").casefold() == alias:
+        return True
     wanted = " ".join((set_name or "").casefold().replace("-", " ").split())
     have = " ".join(f"{card.set_name} {card.set_id}".casefold().replace("-", " ").split())
     if not wanted:
@@ -678,6 +694,13 @@ def _gemini_first(frame, index: CardIndex, detections: list[Detection]) -> Frame
     return ranked
 
 
+def _collector_number(value: str) -> str:
+    raw = (value or "").strip().upper().replace(" ", "")
+    if raw.isdigit():
+        return str(int(raw))
+    return raw
+
+
 def _secret_printing(number: str, total: str) -> bool:
     return bool(number.isdigit() and total.isdigit() and int(number) > int(total))
 
@@ -697,6 +720,25 @@ def _rank_gemini_name(index: CardIndex, detection: Detection, vision) -> FrameMa
     pairs = _clip_named(detection.warp, [Candidate(card, dist) for card, dist in pairs])
     _stage_ms["embed_ms"] = int((time.perf_counter() - embed_started) * 1000)
     number, total, _code = parse_collector(vision.collector_number or "")
+    if not number:
+        number = (vision.collector_number or "").split("/", 1)[0].strip()
+    numbered = [card for card in pool if _collector_number(card.number) == _collector_number(number)]
+    if number and len(numbered) == 1:
+        card = numbered[0]
+        return FrameMatch(
+            "matched",
+            0.9,
+            Candidate(card, 0.05, "Gemini"),
+            [Candidate(card, 0.05, "Gemini")],
+            ocr_name=vision.name,
+            ocr_number=card.number,
+            ocr_crop="gemini",
+            detection=detection,
+            note="Gemini name and collector number.",
+        )
+    if numbered:
+        pool_ids = {card.id for card in numbered}
+        pairs = [item for item in pairs if (item.card.id if isinstance(item, Candidate) else item[0].id) in pool_ids]
     secret = _secret_printing(number, total)
     rescored = []
     for item in pairs:

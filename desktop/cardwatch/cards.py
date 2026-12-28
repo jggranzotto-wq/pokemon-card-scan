@@ -238,9 +238,10 @@ def _set_has(card: CatalogCard, token: str) -> bool:
 def canonical_card_name(name: str) -> str:
     """Map printed symbol names onto the catalog spelling. Prism Star is ◇."""
     text = " ".join((name or "").replace("◇", " ◇ ").replace("☆", " ☆ ").split())
-    folded = text.casefold()
+    folded = text.casefold().replace("-", " ")
     folded = folded.replace("prism star", "◇")
     folded = re.sub(r"\bstar\b", "☆", folded)
+    folded = re.sub(r"[^a-z0-9◇☆\u3040-\u30ff\u4e00-\u9fff]+", " ", folded)
     return " ".join(folded.split())
 
 

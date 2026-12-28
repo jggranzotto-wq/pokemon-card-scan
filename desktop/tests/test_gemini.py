@@ -74,6 +74,68 @@ class GeminiTests(unittest.TestCase):
         self.assertIsNotNone(card)
         self.assertEqual(card.id, "base1-4")
 
+    def test_wrong_set_still_matches_name_and_collector_number(self):
+        art = np.full((560, 400, 3), 25, np.uint8)
+        cards = [
+            _card("me2-13", "Mega Charizard X ex", "13", "94", "Phantasmal Flames"),
+            _card("me2-109", "Mega Charizard X ex", "109", "94", "Phantasmal Flames"),
+            _card("swsh8-80", "Chewtle", "80", "264", "Fusion Strike"),
+        ]
+        images = [np.full((560, 400, 3), 40 + i * 40, np.uint8) for i in range(3)]
+        index = CardIndex(cards, [compute_features(image) for image in images])
+        detection = Detection(warp=art, polygon=np.zeros((4, 2), np.float32), score=1.0)
+        vision = VisionRead("Mega Charizard X ex", "Prismatic Evolutions", "109/096", "en", "", 0.99, True)
+        with patch("cardwatch.gemini.gemini_key", return_value="test-key"), patch(
+            "cardwatch.gemini.read_card_vision", return_value=vision
+        ):
+            from cardwatch.identify import _gemini_first
+
+            matched = _gemini_first(art, index, [detection])
+        self.assertEqual(matched.best.card.id, "me2-109")
+
+    def test_morpeko_ex_does_not_fall_back_to_another_name(self):
+        art = np.full((560, 400, 3), 60, np.uint8)
+        cards = [
+            _card("me5-55", "Morpeko ex", "55", "102", "Pitch Black"),
+            _card("me5-102", "Morpeko ex", "102", "102", "Pitch Black"),
+            _card("me5-117", "Morpeko ex", "117", "102", "Pitch Black"),
+            _card("swsh12-116", "Morpeko", "116", "195", "Silver Tempest"),
+            _card("sm1-122", "Lillie", "122", "149", "Sun & Moon"),
+        ]
+        images = [np.full((560, 400, 3), 30 + i * 20, np.uint8) for i in range(len(cards))]
+        images[1] = art
+        index = CardIndex(cards, [compute_features(image) for image in images])
+        detection = Detection(warp=art, polygon=np.zeros((4, 2), np.float32), score=1.0)
+        vision = VisionRead("Morpeko ex", "Paradox Rift", "221/182", "en", "", 0.99, True)
+        with patch("cardwatch.gemini.gemini_key", return_value="test-key"), patch(
+            "cardwatch.gemini.read_card_vision", return_value=vision
+        ), patch("cardwatch.gemini.choose_printing", return_value=""):
+            from cardwatch.identify import _gemini_first
+
+            matched = _gemini_first(art, index, [detection])
+        self.assertTrue(all(item.card.name == "Morpeko ex" for item in matched.alternatives))
+        self.assertNotIn(matched.best.card.id, {"swsh12-116", "sm1-122"})
+        self.assertLessEqual(len(matched.alternatives), 3)
+
+    def test_espeon_hyphen_gx_stays_on_sun_and_moon(self):
+        art = np.full((560, 400, 3), 90, np.uint8)
+        cards = [
+            _card("sm1-140", "Espeon GX", "140", "149", "Sun & Moon"),
+            _card("base2-60", "Espeon", "60", "82", "Jungle"),
+            _card("swsh11-19", "Dottler", "19", "196", "Lost Origin"),
+        ]
+        cards[0].set_id = "sm1"
+        index = CardIndex(cards, [compute_features(art), compute_features(np.full((560, 400, 3), 10, np.uint8)), compute_features(np.full((560, 400, 3), 200, np.uint8))])
+        detection = Detection(warp=art, polygon=np.zeros((4, 2), np.float32), score=1.0)
+        vision = VisionRead("Espeon-GX", "Sun & Moon", "", "en", "", 0.99, True)
+        with patch("cardwatch.gemini.gemini_key", return_value="test-key"), patch(
+            "cardwatch.gemini.read_card_vision", return_value=vision
+        ), patch("cardwatch.gemini.choose_printing", return_value=""):
+            from cardwatch.identify import _gemini_first
+
+            matched = _gemini_first(art, index, [detection])
+        self.assertEqual(matched.best.card.id, "sm1-140")
+
     def test_prism_star_maps_to_the_english_diamond_card(self):
         art = np.full((560, 400, 3), 40, np.uint8)
         art[70:260, 40:350] = (180, 80, 40)
