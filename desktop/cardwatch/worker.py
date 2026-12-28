@@ -112,6 +112,7 @@ def recognition_worker(commands: Queue, results: Queue) -> None:
                 time.sleep(0.4)
                 continue
         started = time.perf_counter()
+        capture_started = started
         try:
             if replay:
                 import cv2 as _cv2
@@ -122,6 +123,7 @@ def recognition_worker(commands: Queue, results: Queue) -> None:
                     raise RuntimeError("replay frame missing")
             else:
                 frame = capture.read()
+            captured = time.perf_counter()
             thumb = cv2.resize(frame, (32, 32), interpolation=cv2.INTER_AREA)
             changed = last_thumb is None or float(cv2.absdiff(thumb, last_thumb).mean()) > 4.0
             last_thumb = thumb
@@ -131,6 +133,7 @@ def recognition_worker(commands: Queue, results: Queue) -> None:
                 match, event = session.push(frame, index, ocr=True, force=True, fast=False)
             else:
                 match, event = session.push(frame, index, ocr=True, force=False, fast=True)
+            identified = time.perf_counter()
             scans += 1
             if not changed and not force:
                 time.sleep(0.05)
@@ -146,7 +149,12 @@ def recognition_worker(commands: Queue, results: Queue) -> None:
             try:
                 from .gemini import last_scan_log
 
-                log_line = f"{log_line} {last_scan_log()}"
+                log_line = (
+                    f"{log_line} {last_scan_log()} "
+                    f"timing capture_ms={int((captured - capture_started) * 1000)} "
+                    f"identify_ms={int((identified - captured) * 1000)} "
+                    f"total_ms={int((time.perf_counter() - started) * 1000)}"
+                )
             except Exception:
                 pass
             try:

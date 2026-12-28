@@ -88,10 +88,8 @@ class GeminiTests(unittest.TestCase):
             "cardwatch.gemini.read_card_vision", return_value=vision
         ):
             disagreed = apply_gemini_match(warp, index, local)
-        self.assertEqual(disagreed.status, "uncertain")
+        self.assertEqual(disagreed.status, "matched")
         self.assertEqual(disagreed.best.card.id, "base1-4")
-        self.assertEqual(disagreed.alternatives[0].label, "Gemini")
-        self.assertLessEqual(len(disagreed.alternatives), 3)
 
         agreed_local = FrameMatch(
             "matched",
@@ -180,6 +178,25 @@ class GeminiTests(unittest.TestCase):
                 "gemini-flash-latest",
             ],
         )
+
+    def test_promo_numbers_and_leading_zeros_map(self):
+        index = _index()
+        index.cards[0].number = "RC26"
+        mapped = map_vision_card(index, VisionRead("Charizard", "Base", "RC26", "en", "", True))
+        self.assertIsNotNone(mapped)
+        self.assertEqual(mapped.number, "RC26")
+        index.cards[1].number = "16"
+        mapped = map_vision_card(index, VisionRead("Pikachu", "Base", "016/108", "en", "", True))
+        self.assertIsNotNone(mapped)
+        self.assertEqual(mapped.id, "base1-58")
+
+    def test_landscape_capture_is_rotated_and_upscaled(self):
+        from cardwatch.gemini import prepare_vision_image
+
+        landscape = np.zeros((300, 450, 3), np.uint8)
+        prepared = prepare_vision_image(landscape)
+        self.assertGreater(prepared.shape[0], prepared.shape[1])
+        self.assertGreaterEqual(max(prepared.shape[:2]), 768)
 
     def test_confident_name_and_number_lock_when_the_hash_is_weak(self):
         index = _index()

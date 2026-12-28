@@ -538,6 +538,7 @@ class MainWindow(QMainWindow):
             return
         self.force = True
         self.frozen = False
+        self.panel.name.setText("Identifying…")
         self._ensure_thread()
 
     def _resume(self) -> None:

@@ -29,6 +29,8 @@ log = logging.getLogger("cardwatch.gemini")
 API_ROOT = "https://generativelanguage.googleapis.com/v1beta"
 TIMEOUT_SECONDS = 6.0
 MAX_SIDE = 768
+MIN_SIDE = 768
+JPEG_QUALITY = 90
 HOURLY_CAP = 40
 SAME_CARD_DISTANCE = 6
 BACKOFF_SECONDS = 8.0
@@ -37,10 +39,10 @@ PROMPT = (
     "You are reading one Pokemon trading card from a live stream. "
     "The first image is the straightened card. The second image is the wider capture. "
     "Ignore stream banners, auction text, and other cards in the background. "
-    "Return JSON only with keys name, set_name, collector_number, language, edition_note. "
-    "language must be en, ja, or zh. collector_number is the printed number such as 4/102 or SWSH236. "
+    "Return JSON only with keys name, set_name, collector_number, language, edition_note, confidence. "
+    "language must be en, ja, or zh. collector_number is the printed number such as 4/102, 016/108, RC26, TG26, or SWSH087. "
     "edition_note is a short holo or edition note if visible, otherwise an empty string. "
-    "If the card cannot be read, use empty strings."
+    "confidence is a number from 0 to 1. If the card cannot be read, use empty strings and confidence 0."
 )
 
 _cache: dict[bytes, "VisionRead"] = {}
@@ -60,6 +62,7 @@ class VisionRead:
     collector_number: str = ""
     language: str = ""
     edition_note: str = ""
+    confidence: float = 0.0
     available: bool = False
 
 
@@ -114,12 +117,27 @@ def _cached(digest: bytes) -> VisionRead | None:
     return None
 
 
-def _resize_jpeg(bgr: np.ndarray) -> bytes:
+def prepare_vision_image(bgr: np.ndarray) -> np.ndarray:
+    """Rotate a landscape capture and scale the long side to at least 768 px."""
+    if bgr is None or bgr.size == 0:
+        return bgr
     height, width = bgr.shape[:2]
-    scale = MAX_SIDE / float(max(height, width, 1))
-    if scale < 1.0:
-        bgr = cv2.resize(bgr, (max(1, int(width * scale)), max(1, int(height * scale))), interpolation=cv2.INTER_AREA)
-    ok, encoded = cv2.imencode(".jpg", bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+    if width > height:
+        bgr = cv2.rotate(bgr, cv2.ROTATE_90_CLOCKWISE)
+        height, width = bgr.shape[:2]
+    long_side = max(height, width, 1)
+    if long_side < MIN_SIDE:
+        scale = MIN_SIDE / float(long_side)
+        bgr = cv2.resize(bgr, (max(1, int(round(width * scale))), max(1, int(round(height * scale)))), interpolation=cv2.INTER_CUBIC)
+    elif long_side > 1280:
+        scale = 1280 / float(long_side)
+        bgr = cv2.resize(bgr, (max(1, int(round(width * scale))), max(1, int(round(height * scale)))), interpolation=cv2.INTER_AREA)
+    return bgr
+
+
+def _resize_jpeg(bgr: np.ndarray) -> bytes:
+    bgr = prepare_vision_image(bgr)
+    ok, encoded = cv2.imencode(".jpg", bgr, [int(cv2.IMWRITE_JPEG_QUALITY), JPEG_QUALITY])
     if not ok:
         return b""
     return encoded.tobytes()
@@ -159,12 +177,17 @@ def parse_vision_json(text: str) -> VisionRead:
         language = "zh"
     elif language not in {"en", "ja", "zh"}:
         language = ""
+    try:
+        confidence = float(payload.get("confidence") or 0.0)
+    except (TypeError, ValueError):
+        confidence = 0.0
     return VisionRead(
         name=str(payload.get("name") or "").strip(),
         set_name=str(payload.get("set_name") or "").strip(),
         collector_number=str(payload.get("collector_number") or "").strip(),
         language=language,
         edition_note=str(payload.get("edition_note") or "").strip(),
+        confidence=max(0.0, min(1.0, confidence)),
         available=True,
     )
 
@@ -327,8 +350,9 @@ def _generation_body(card_jpeg: bytes, region_jpeg: bytes, *, thinking: bool, sc
                 "collector_number": {"type": "STRING"},
                 "language": {"type": "STRING"},
                 "edition_note": {"type": "STRING"},
+                "confidence": {"type": "NUMBER"},
             },
-            "required": ["name", "set_name", "collector_number", "language", "edition_note"],
+            "required": ["name", "set_name", "collector_number", "language", "edition_note", "confidence"],
         }
     if thinking:
         config["thinkingConfig"] = {"thinkingLevel": "LOW"}
@@ -352,14 +376,24 @@ def _generate(model: str, key: str, card_jpeg: bytes, region_jpeg: bytes) -> tup
     url = f"{API_ROOT}/models/{urllib.parse.quote(model)}:generateContent"
     body = _generation_body(card_jpeg, region_jpeg, thinking=True, schema=True)
     status, payload, detail = _call(url, key, data=json.dumps(body).encode("utf-8"))
-    if status == 400 and ("thinking" in detail.casefold() or "schema" in detail.casefold() or not detail):
-        body = _generation_body(card_jpeg, region_jpeg, thinking=False, schema=False)
+    if status == 400 and "thinking" in detail.casefold():
+        body = _generation_body(card_jpeg, region_jpeg, thinking=False, schema=True)
         status, payload, detail = _call(url, key, data=json.dumps(body).encode("utf-8"))
     latency = int((time.perf_counter() - started) * 1000)
     return status, payload, latency
 
 
-def read_card_vision(card_bgr: np.ndarray, region_bgr: np.ndarray | None = None) -> VisionRead | None:
+def stronger_flash_model() -> str:
+    for model in _models:
+        if "flash" in model and "flash-lite" not in model and not model.endswith("-latest"):
+            return model
+    for model in _models:
+        if model.endswith("flash-latest") or model == "gemini-flash-latest":
+            return model
+    return ""
+
+
+def read_card_vision(card_bgr: np.ndarray, region_bgr: np.ndarray | None = None, *, strong: bool = False) -> VisionRead | None:
     """Ask Gemini once per changed card. None means this scan uses the local pipeline."""
     global _backoff_until
     key = gemini_key()
@@ -374,10 +408,14 @@ def read_card_vision(card_bgr: np.ndarray, region_bgr: np.ndarray | None = None)
     if not _models:
         _set_scan("gemini skipped reason=error:no_model")
         return None
-    digest = _image_hash(card_bgr)
-    cached = _cached(digest)
-    if cached is not None:
-        _set_scan(f"gemini model={_current_model() or 'cache'} http=cache latency=0 pick=pending agree=pending")
+    digest = _image_hash(prepare_vision_image(card_bgr))
+    cached = None if strong else _cached(digest)
+    if cached is not None and (cached.confidence == 0.0 or cached.confidence >= 0.55) and cached.name:
+        _set_scan(
+            f"gemini model={_current_model() or 'cache'} http=cache latency=0 "
+            f"name={cached.name!r} number={cached.collector_number!r} set={cached.set_name!r} "
+            f"language={cached.language!r} confidence={cached.confidence:.2f} pick=pending agree=pending"
+        )
         return cached
     now = time.monotonic()
     if now < _backoff_until:
@@ -392,25 +430,34 @@ def read_card_vision(card_bgr: np.ndarray, region_bgr: np.ndarray | None = None)
         _set_scan("gemini skipped reason=error:jpeg")
         return None
 
-    attempts = max(1, len(_models))
+    preferred = stronger_flash_model() if strong else _current_model()
+    attempts = 1 if strong and preferred else max(1, len(_models))
     last_status = 0
     last_latency = 0
-    model = _current_model()
+    model = preferred or _current_model()
     for _attempt in range(attempts):
-        model = _current_model()
+        if not (strong and preferred):
+            model = _current_model()
         _call_times.append(time.monotonic())
         status, payload, latency = _generate(model, key, card_jpeg, region_jpeg)
         last_status, last_latency = status, latency
         if status == 200 and payload:
             parsed = parse_vision_json(_response_text(payload))
-            if parsed.available and parsed.name:
+            raw = (
+                f"name={parsed.name!r} number={parsed.collector_number!r} set={parsed.set_name!r} "
+                f"language={parsed.language!r} confidence={parsed.confidence:.2f}"
+            )
+            weak = (not parsed.name) or (parsed.confidence > 0 and parsed.confidence < 0.55)
+            if parsed.available and parsed.name and not weak:
                 _cache[digest] = parsed
-                parsed_model = model
-                # pick and agree are filled in by the catalog step.
-                _set_scan(f"gemini model={parsed_model} http=200 latency={latency} pick=pending agree=pending")
+                _set_scan(f"gemini model={model} http=200 latency={latency} {raw} pick=pending agree=pending")
                 return parsed
-            _set_scan(f"gemini model={model} http=200 latency={latency} pick=none agree=false")
-            return None
+            _set_scan(f"gemini model={model} http=200 latency={latency} {raw} pick=none agree=false")
+            if not strong and stronger_flash_model() and stronger_flash_model() != model:
+                retry = read_card_vision(card_bgr, region_bgr, strong=True)
+                if retry is not None:
+                    return retry
+            return parsed if parsed.name else None
         if status == 404:
             ensure_gemini()
             if model in _models:

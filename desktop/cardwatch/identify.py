@@ -377,6 +377,10 @@ def identify_frame(frame, index: CardIndex, *, ocr: bool = False, fast: bool = F
     detections = detect_candidates(frame, limit=3)
     if not detections:
         return FrameMatch("no_card", 0.0, None)
+    if ocr:
+        early = _gemini_first(frame, index, detections)
+        if early is not None:
+            return early
     names = index.all_names() if ocr else []
     named = ""
     scene_read = OcrRead("", "", "", "", False)
@@ -527,8 +531,12 @@ def map_vision_card(index: CardIndex, vision) -> CatalogCard | None:
         return None
     number, total, _code = parse_collector(vision.collector_number or "")
     if not number:
-        raw = (vision.collector_number or "").split("/", 1)[0].strip()
-        number = raw
+        raw = (vision.collector_number or "").split("/", 1)[0].strip().upper().replace(" ", "")
+        raw = raw.replace("SWSH0", "SWSH").replace("TG0", "TG").replace("RC0", "RC")
+        if raw.isdigit():
+            number = str(int(raw))
+        else:
+            number = raw
     query = " ".join(part for part in (name, vision.set_name, number) if part)
     hits = index.search_text(query, limit=12)
     if not hits:
@@ -556,8 +564,24 @@ def map_vision_card(index: CardIndex, vision) -> CatalogCard | None:
         if named_set:
             pool = named_set
     name_hits = [card for card in pool if names_agree(name, card.name) or card.name.casefold() == name.casefold()]
+    if not name_hits:
+        name_hits = [
+            card
+            for card in pool
+            if SequenceMatcher(None, name.casefold(), card.name.casefold()).ratio() >= 0.78
+            or SequenceMatcher(None, name.casefold(), (card.english_name or "").casefold()).ratio() >= 0.78
+        ]
     if name_hits:
         pool = name_hits
+    elif number:
+        # A collector number can confirm the printing when the printed name is slightly off.
+        numbered = [card for card in pool if numbers_match(card.number, number)]
+        if len(numbered) == 1:
+            pool = numbered
+        else:
+            return None
+    else:
+        return None
     return pool[0] if pool else None
 
 
@@ -567,6 +591,26 @@ def _same_printing(left: CatalogCard | None, right: CatalogCard | None) -> bool:
     if left.id == right.id:
         return True
     return names_agree(left.name, right.name) and numbers_match(left.number, right.number) and left.set_id == right.set_id
+
+
+def _gemini_first(frame, index: CardIndex, detections: list[Detection]) -> FrameMatch | None:
+    """Return a locked Gemini catalog hit without waiting for the local OCR pass."""
+    from .gemini import gemini_key
+
+    if not gemini_key():
+        return None
+    chosen = detections[0]
+    for detection in detections:
+        height, width = detection.warp.shape[:2]
+        if height >= width:
+            chosen = detection
+            break
+    blank = FrameMatch("uncertain", 0.0, None, detection=chosen)
+    matched = apply_gemini_match(frame, index, blank)
+    if matched.status == "matched" and matched.best is not None and matched.note.startswith("Gemini"):
+        matched.ocr_crop = "gemini"
+        return matched
+    return None
 
 
 def apply_gemini_match(frame, index: CardIndex, local: FrameMatch) -> FrameMatch:
@@ -600,15 +644,15 @@ def apply_gemini_match(frame, index: CardIndex, local: FrameMatch) -> FrameMatch
     from .gemini import note_catalog_result
 
     note_catalog_result(mapped.id, bool(local_agrees or catalog_confirms))
-    # A name and collector number that the catalog contains is enough to lock,
-    # even when the local hash score is low.
-    if catalog_confirms or local_agrees:
+    # A catalog hit from Gemini is locked even when the local hash or OCR disagrees.
+    low_confidence = vision.confidence > 0 and vision.confidence < 0.55
+    if not low_confidence and mapped is not None:
         local.best = Candidate(mapped, 0.05, "Gemini")
         local.status = "matched"
         local.confidence = max(local.confidence, 0.9)
         local.ocr_name = local.ocr_name or mapped.name
         local.ocr_number = local.ocr_number or mapped.number
-        local.note = "Gemini catalog match." if catalog_confirms and not local_agrees else "Gemini and the local read agree."
+        local.note = "Gemini catalog match." if not local_agrees else "Gemini and the local read agree."
         if vision.edition_note:
             local.note = f"{local.note} {vision.edition_note}"
         return local
