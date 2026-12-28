@@ -900,11 +900,13 @@ class MainWindow(QMainWindow):
 
         def work() -> None:
             clone = replace(card, prices=dict(card.prices))
+            started = time.perf_counter()
             try:
                 refresh_card_price(clone, api_key)
                 store_card_price(clone)
             except Exception:
                 log.exception("price refresh")
+            log.info("timing price_ms=%s id=%s", int((time.perf_counter() - started) * 1000), clone.id)
             with self._state_lock:
                 self._pending_price = clone
 

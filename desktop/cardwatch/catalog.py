@@ -418,7 +418,7 @@ def refresh_card_price(card: CatalogCard, api_key: str = "") -> CatalogCard:
         _log_price_fetch(card, "tcgdex", 200 if body else 0, started)
         return card
     # pokemontcg.io is returning HTTP 500, so the free TCGdex snapshot goes first.
-    for dex_id in [card.dex_id, card.id]:
+    for dex_id in tcgdex_ids_for(card):
         if not dex_id:
             continue
         try:
@@ -562,7 +562,8 @@ def _fetch_tcgdex_price_rows(cards: list[tuple[str, str]]) -> list[tuple[str, st
     """Price cards from the free TCGdex snapshot when pokemontcg.io is down."""
     found: list[tuple[str, str, str, str, str]] = []
     for card_id, dex_id in cards:
-        for candidate in (dex_id, card_id):
+        stub = CatalogCard(card_id, "", "", card_id.split("-")[0], card_id.split("-")[-1], "", "", None, "", "", dex_id=dex_id)
+        for candidate in tcgdex_ids_for(stub):
             if not candidate:
                 continue
             try:
@@ -577,15 +578,32 @@ def _fetch_tcgdex_price_rows(cards: list[tuple[str, str]]) -> list[tuple[str, st
     return found
 
 
+def tcgdex_ids_for(card: CatalogCard) -> list[str]:
+    """pokemontcg.io ids such as sv8-213 are sv08-213 on TCGdex."""
+    import re
+
+    found: list[str] = []
+    for value in (card.dex_id, card.id):
+        if value and value not in found:
+            found.append(value)
+    match = re.fullmatch(r"sv(\d+)(pt5)?-(.+)", card.id or "")
+    if match:
+        set_id = f"sv{int(match.group(1)):02d}" + (".5" if match.group(2) else "")
+        mapped = f"{set_id}-{card.number or match.group(3)}"
+        if mapped not in found:
+            found.append(mapped)
+    return found
+
+
 def _fetch_price_rows(set_id: str, api_key: str, cards: list[tuple[str, str]] | None = None) -> list[tuple[str, str, str, str, str]]:
-    try:
-        rows = _fetch_pokemontcg_price_rows(set_id, api_key)
-    except Exception as exc:
-        log.warning("pokemontcg prices skipped for %s: %s", set_id, exc)
-        rows = []
+    rows = _fetch_tcgdex_price_rows(cards or [])
     if rows:
         return rows
-    return _fetch_tcgdex_price_rows(cards or [])
+    try:
+        return _fetch_pokemontcg_price_rows(set_id, api_key)
+    except Exception as exc:
+        log.warning("pokemontcg prices skipped for %s: %s", set_id, exc)
+        return []
 
 
 def _fetch_pokemontcg_price_rows(set_id: str, api_key: str) -> list[tuple[str, str, str, str, str]]:

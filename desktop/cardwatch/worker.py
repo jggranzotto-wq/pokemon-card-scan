@@ -154,11 +154,15 @@ def recognition_worker(commands: Queue, results: Queue) -> None:
             )
             try:
                 from .gemini import last_scan_log
+                from .identify import last_stage_timing
 
+                stages = last_stage_timing()
                 log_line = (
                     f"{log_line} {last_scan_log()} "
                     f"timing capture_ms={int((captured - capture_started) * 1000)} "
                     f"identify_ms={int((identified - captured) * 1000)} "
+                    f"ocr_ms={stages.get('ocr_ms', 0)} embed_ms={stages.get('embed_ms', 0)} "
+                    f"gemini_ms={stages.get('gemini_ms', 0)} price_ms=0 "
                     f"total_ms={int((time.perf_counter() - started) * 1000)}"
                 )
             except Exception:

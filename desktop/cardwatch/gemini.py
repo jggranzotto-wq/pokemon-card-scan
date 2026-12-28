@@ -383,6 +383,51 @@ def _generate(model: str, key: str, card_jpeg: bytes, region_jpeg: bytes) -> tup
     return status, payload, latency
 
 
+def choose_printing(card_bgr: np.ndarray, candidates: list[dict]) -> str:
+    """Ask flash-lite which same-name printing is in the picture. Empty means no choice."""
+    key = gemini_key()
+    model = _current_model()
+    if not key or not model or card_bgr is None or not candidates:
+        return ""
+    jpeg = _resize_jpeg(card_bgr)
+    if not jpeg:
+        return ""
+    lines = [
+        f"{row.get('id')} | {row.get('set_name')} | {row.get('number')} | {row.get('set_id')}"
+        for row in candidates
+    ]
+    prompt = (
+        "Choose the catalog id of the Pokemon card in the image. "
+        "Use the set name, collector number, and set code printed on the card. "
+        "Reply with JSON only: {\"id\":\"...\"}. Candidates:\n" + "\n".join(lines)
+    )
+    body = {
+        "contents": [
+            {
+                "role": "user",
+                "parts": [
+                    {"text": prompt},
+                    {"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(jpeg).decode("ascii")}},
+                ],
+            }
+        ],
+        "generationConfig": {"responseMimeType": "application/json"},
+    }
+    url = f"{API_ROOT}/models/{urllib.parse.quote(model)}:generateContent"
+    status, payload, _detail = _call(url, key, data=json.dumps(body).encode("utf-8"))
+    log.info("gemini choose http=%s candidates=%s", status, len(candidates))
+    if status != 200 or not isinstance(payload, dict):
+        return ""
+    text = _response_text(payload)
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        return ""
+    picked = str(parsed.get("id") or "")
+    allowed = {str(row.get("id")) for row in candidates}
+    return picked if picked in allowed else ""
+
+
 def stronger_flash_model() -> str:
     for model in _models:
         if "flash" in model and "flash-lite" not in model and not model.endswith("-latest"):

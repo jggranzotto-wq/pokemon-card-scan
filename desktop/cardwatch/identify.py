@@ -374,6 +374,7 @@ def _read_frame_number(frame, detections: list[Detection], fast: bool = False) -
 def identify_frame(frame, index: CardIndex, *, ocr: bool = False, fast: bool = False) -> FrameMatch:
     if len(index) == 0:
         return FrameMatch("no_card", 0.0, None)
+    _stage_ms.update({"ocr_ms": 0, "embed_ms": 0, "gemini_ms": 0})
     detections = detect_candidates(frame, limit=3)
     if not detections:
         return FrameMatch("no_card", 0.0, None)
@@ -613,9 +614,16 @@ def _same_printing(left: CatalogCard | None, right: CatalogCard | None) -> bool:
     return names_agree(left.name, right.name) and numbers_match(left.number, right.number) and left.set_id == right.set_id
 
 
+_stage_ms = {"ocr_ms": 0, "embed_ms": 0, "gemini_ms": 0}
+
+
+def last_stage_timing() -> dict[str, int]:
+    return dict(_stage_ms)
+
+
 def _gemini_first(frame, index: CardIndex, detections: list[Detection]) -> FrameMatch | None:
-    """Return a locked Gemini catalog hit without waiting for the local OCR pass."""
-    from .gemini import gemini_key
+    """Use a confident Gemini name before local OCR. A failed set map stays on that name."""
+    from .gemini import gemini_key, note_catalog_result, read_card_vision
 
     if not gemini_key():
         return None
@@ -625,11 +633,109 @@ def _gemini_first(frame, index: CardIndex, detections: list[Detection]) -> Frame
         if height >= width:
             chosen = detection
             break
-    blank = FrameMatch("uncertain", 0.0, None, detection=chosen)
-    matched = apply_gemini_match(frame, index, blank)
-    if matched.status == "matched" and matched.best is not None and matched.note.startswith("Gemini"):
-        matched.ocr_crop = "gemini"
-        return matched
+    started = time.perf_counter()
+    vision = read_card_vision(chosen.warp, frame)
+    _stage_ms["gemini_ms"] = int((time.perf_counter() - started) * 1000)
+    if vision is None or not vision.name:
+        return None
+    if vision.confidence > 0 and vision.confidence < 0.55:
+        return None
+    mapped = map_vision_card(index, vision)
+    if mapped is not None and names_agree(vision.name, mapped.name):
+        note_catalog_result(mapped.id, True)
+        return FrameMatch(
+            "matched",
+            max(0.9, vision.confidence or 0.9),
+            Candidate(mapped, 0.05, "Gemini"),
+            [Candidate(mapped, 0.05, "Gemini")],
+            ocr_name=vision.name,
+            ocr_number=mapped.number,
+            ocr_crop="gemini",
+            detection=chosen,
+            note="Gemini catalog match.",
+        )
+    ranked = _rank_gemini_name(index, chosen, vision)
+    if ranked is None:
+        note_catalog_result("none", False)
+        return FrameMatch(
+            "uncertain",
+            0.4,
+            None,
+            ocr_name=vision.name,
+            ocr_crop="gemini",
+            detection=chosen,
+            note=f"Gemini read {vision.name}, but no catalog printing matched.",
+        )
+    note_catalog_result(ranked.best.card.id if ranked.best is not None else "none", False)
+    return ranked
+
+
+def _secret_printing(number: str, total: str) -> bool:
+    return bool(number.isdigit() and total.isdigit() and int(number) > int(total))
+
+
+def _rank_gemini_name(index: CardIndex, detection: Detection, vision) -> FrameMatch | None:
+    """Rank only the Gemini name. Never fall back to a different OCR name."""
+    from .ocr import parse_collector
+
+    language = (vision.language or "en").strip().casefold()
+    pool = [card for card in index.same_name(vision.name) if _language_ok(card, language or "en")]
+    if not pool:
+        return None
+    embed_started = time.perf_counter()
+    features = compute_features(detection.warp)
+    pairs = index.distance_for_ids(features, {card.id for card in pool})
+    pairs = _clip_named(detection.warp, [Candidate(card, dist) for card, dist in pairs])
+    _stage_ms["embed_ms"] = int((time.perf_counter() - embed_started) * 1000)
+    number, total, _code = parse_collector(vision.collector_number or "")
+    secret = _secret_printing(number, total)
+    rescored = []
+    for item in pairs:
+        card = item.card if isinstance(item, Candidate) else item[0]
+        distance = item.distance if isinstance(item, Candidate) else item[1]
+        if secret and _secret_printing(card.number, card.printed_total):
+            distance = max(0.0, distance - 0.08)
+        rescored.append(Candidate(card, distance, "Gemini"))
+    rescored.sort(key=lambda item: item.distance)
+    if len(rescored) > 1 and (rescored[1].distance - rescored[0].distance) < 0.04:
+        chosen = _choose_with_gemini(detection.warp, rescored[:8])
+        if chosen is not None:
+            rescored = [chosen] + [item for item in rescored if item.card.id != chosen.card.id]
+    best = rescored[0]
+    second = rescored[1].distance if len(rescored) > 1 else best.distance + 0.2
+    clear = len(rescored) == 1 or (second - best.distance) >= 0.04
+    return FrameMatch(
+        "matched" if clear else "uncertain",
+        0.9 if clear else 0.55,
+        best,
+        rescored[:3],
+        ocr_name=vision.name,
+        ocr_number=best.card.number,
+        ocr_crop="gemini",
+        detection=detection,
+        margin=second - best.distance,
+        note="Gemini name match." if clear else "Gemini name. Pick the printing.",
+    )
+
+
+def _choose_with_gemini(warp, candidates: list[Candidate]) -> Candidate | None:
+    from .gemini import choose_printing
+
+    rows = [
+        {
+            "id": item.card.id,
+            "set_name": item.card.set_name,
+            "number": item.card.printed_number,
+            "set_id": item.card.set_id,
+        }
+        for item in candidates
+    ]
+    picked = choose_printing(warp, rows)
+    if not picked:
+        return None
+    for item in candidates:
+        if item.card.id == picked:
+            return item
     return None
 
 

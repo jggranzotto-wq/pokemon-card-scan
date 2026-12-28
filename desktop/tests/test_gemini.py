@@ -74,6 +74,40 @@ class GeminiTests(unittest.TestCase):
         self.assertIsNotNone(card)
         self.assertEqual(card.id, "base1-4")
 
+    def test_confident_gemini_name_does_not_lock_a_different_ocr_name(self):
+        kecleon = np.full((560, 400, 3), 30, np.uint8)
+        kecleon[80:280, 40:360] = (20, 180, 40)
+        other = np.full((560, 400, 3), 200, np.uint8)
+        cards = [
+            _card("dv1-18", "Exp. Share", "18", "20", "Dragon Vault"),
+            _card("sv8-150", "Kecleon", "150", "191", "Surging Sparks"),
+            _card("sv8-213", "Kecleon", "213", "191", "Surging Sparks"),
+        ]
+        index = CardIndex(cards, [compute_features(other), compute_features(kecleon), compute_features(kecleon)])
+        detection = Detection(warp=kecleon, polygon=np.zeros((4, 2), np.float32), score=1.0)
+        local = FrameMatch(
+            "matched",
+            0.72,
+            Candidate(cards[0], 0.34),
+            [Candidate(cards[0], 0.34)],
+            ocr_name="Exp. Share",
+            detection=detection,
+        )
+        vision = VisionRead("Kecleon", "Obsidian Flames", "197/197", "en", "", 0.99, True)
+        with patch("cardwatch.gemini.gemini_key", return_value="test-key"), patch(
+            "cardwatch.gemini.read_card_vision", return_value=vision
+        ), patch("cardwatch.gemini.choose_printing", return_value=""):
+            from cardwatch.identify import _gemini_first
+
+            matched = _gemini_first(kecleon, index, [detection])
+        self.assertIsNotNone(matched)
+        self.assertIsNotNone(matched.best)
+        self.assertEqual(matched.best.card.name, "Kecleon")
+        self.assertNotEqual(matched.best.card.id, "dv1-18")
+        self.assertTrue(all(item.card.name == "Kecleon" for item in matched.alternatives))
+        # The old fallback kept the OCR lock. A confident Gemini name must replace it.
+        self.assertNotEqual(local.best.card.name, matched.best.card.name)
+
     def test_gemini_set_beats_the_base_set_nidoking(self):
         card = map_vision_card(
             _nidoking_index(),
