@@ -749,6 +749,11 @@ class MainWindow(QMainWindow):
         if match is not None and match.note and match.best is None:
             self.panel.show_reading(match.note)
             return
+        if match is not None and match.note == "AI quota reached":
+            self.panel.show_reading("AI quota reached")
+            if match.best is not None:
+                self.panel.update_live(match)
+            return
         if match is None or match.best is None:
             if match is not None:
                 self.panel.update_live(match)

@@ -70,14 +70,23 @@ class VisionRead:
     available: bool = False
 
 
+_cached_key = ""
+
+
 def gemini_key() -> str:
     """Return the configured key. The value is never logged."""
+    global _cached_key
     import os
 
     env_key = os.environ.get("GEMINI_API_KEY", "").strip().strip('"').strip("'")
     if env_key:
+        _cached_key = env_key
         return env_key
-    return setting(load_config(), "gemini_api_key").strip().strip('"').strip("'")
+    key = setting(load_config(), "gemini_api_key").strip().strip('"').strip("'")
+    if key:
+        _cached_key = key
+        return key
+    return _cached_key
 
 
 def ai_match_status() -> str:
@@ -91,7 +100,8 @@ def last_scan_log() -> str:
 
 
 def reset_gemini_state() -> None:
-    global _model_index, _backoff_until, _started, _status, _last_scan
+    global _model_index, _backoff_until, _started, _status, _last_scan, _cached_key
+    _cached_key = ""
     _cache.clear()
     _call_times.clear()
     _models.clear()
@@ -307,7 +317,7 @@ def ensure_gemini() -> str:
         _status = "AI: off – no key"
         log.info("gemini disabled reason=no_key")
         return _status
-    override = str(load_config().get("gemini_model") or "").strip()
+    override = str(setting(load_config(), "gemini_model") or "").strip()
     status, ids = list_model_ids(key)
     ranked = rank_models(ids)
     if override:
@@ -512,7 +522,12 @@ def read_card_vision(card_bgr: np.ndarray, region_bgr: np.ndarray | None = None,
             if model in _models:
                 _rotate_model()
             continue
-        if status in {429, 503, 0}:
+        if status == 429:
+            _backoff_until = time.monotonic() + BACKOFF_SECONDS
+            _set_scan("gemini skipped reason=quota")
+            log.info("gemini attempt model=%s http=429 latency=%s", model, latency)
+            return None
+        if status in {503, 0}:
             log.info("gemini attempt model=%s http=%s latency=%s", model, status, latency)
             time.sleep(1.5)
             _call_times.append(time.monotonic())

@@ -74,6 +74,72 @@ class GeminiTests(unittest.TestCase):
         self.assertIsNotNone(card)
         self.assertEqual(card.id, "base1-4")
 
+    def test_kingdra_name_beats_a_wrong_ocr_name(self):
+        art = np.full((560, 400, 3), 70, np.uint8)
+        cards = [
+            _card("neo3-8", "Houndoom", "8", "64", "Neo Revelation"),
+            _card("neo3-19", "Kingdra", "19", "64", "Neo Revelation"),
+            _card("sm1-1", "Elesa", "19", "64", "Neo Revelation"),
+        ]
+        index = CardIndex(cards, [compute_features(art), compute_features(art), compute_features(np.full((560, 400, 3), 5, np.uint8))])
+        detection = Detection(warp=art, polygon=np.zeros((4, 2), np.float32), score=1.0)
+        vision = VisionRead("Kingdra", "Neo Revelation", "8/64", "en", "", 0.95, True)
+        with patch("cardwatch.gemini.gemini_key", return_value="test-key"), patch(
+            "cardwatch.gemini.read_card_vision", return_value=vision
+        ):
+            from cardwatch.identify import _gemini_first
+
+            matched = _gemini_first(art, index, [detection])
+        self.assertEqual(matched.best.card.name, "Kingdra")
+        self.assertEqual(matched.best.card.id, "neo3-19")
+
+    def test_dragonite_gx_74_does_not_lock_white_kyurem(self):
+        art = np.full((560, 400, 3), 55, np.uint8)
+        cards = [
+            _card("sm75-37", "Dragonite-GX", "37", "70", "Dragon Majesty"),
+            _card("sm75-67", "Dragonite-GX", "67", "70", "Dragon Majesty"),
+            _card("sm75-74", "White Kyurem GX", "74", "70", "Dragon Majesty"),
+            _card("sm11-248", "Dragonite-GX", "248", "236", "Unified Minds"),
+        ]
+        for card in cards:
+            card.set_id = card.id.split("-")[0]
+        index = CardIndex(cards, [compute_features(np.full((560, 400, 3), 20 + i * 30, np.uint8)) for i in range(4)])
+        detection = Detection(warp=art, polygon=np.zeros((4, 2), np.float32), score=1.0)
+        vision = VisionRead("Dragonite-GX", "Dragon Majesty", "74/70", "en", "", 0.95, True)
+        with patch("cardwatch.gemini.gemini_key", return_value="test-key"), patch(
+            "cardwatch.gemini.read_card_vision", return_value=vision
+        ), patch("cardwatch.gemini.choose_printing", return_value=""):
+            from cardwatch.identify import _gemini_first
+
+            matched = _gemini_first(art, index, [detection])
+        self.assertNotEqual(matched.best.card.id, "sm75-74")
+        self.assertTrue(all(item.card.name == "Dragonite-GX" for item in matched.alternatives))
+        self.assertLessEqual(len(matched.alternatives), 3)
+
+    def test_quota_fails_fast_without_retry(self):
+        import cardwatch.gemini as gemini
+
+        calls = []
+
+        def fake_generate(model, key, card_jpeg, region_jpeg):
+            calls.append(model)
+            return 429, None, 12
+
+        frame = np.full((80, 60, 3), 70, np.uint8)
+        gemini._models[:] = ["gemini-3.5-flash-lite", "gemini-3.5-flash"]
+        gemini._started = True
+        gemini._backoff_until = 0
+        started = __import__("time").perf_counter()
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}), patch(
+            "cardwatch.gemini._generate", side_effect=fake_generate
+        ), patch("cardwatch.gemini.time.sleep") as slept:
+            parsed = read_card_vision(frame, frame)
+        self.assertIsNone(parsed)
+        self.assertEqual(calls, ["gemini-3.5-flash-lite"])
+        slept.assert_not_called()
+        self.assertLess(__import__("time").perf_counter() - started, 1.0)
+        self.assertIn("reason=quota", gemini.last_scan_log())
+
     def test_wrong_set_still_matches_name_and_collector_number(self):
         art = np.full((560, 400, 3), 25, np.uint8)
         cards = [
@@ -465,8 +531,9 @@ class GeminiTests(unittest.TestCase):
             "cardwatch.gemini._generate", side_effect=fake_generate
         ), patch("cardwatch.gemini.time.sleep"):
             parsed = read_card_vision(frame, frame)
-        self.assertEqual(parsed.name, "Pikachu")
-        self.assertEqual(calls, ["gemini-3.5-flash-lite", "gemini-3.5-flash-lite", "gemini-3.8-flash"])
+        self.assertIsNone(parsed)
+        self.assertEqual(calls, ["gemini-3.5-flash-lite"])
+        self.assertIn("reason=quota", gemini.last_scan_log())
         self.assertTrue(gemini.ai_match_status().startswith("AI: on"))
 
 

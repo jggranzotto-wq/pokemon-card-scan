@@ -385,6 +385,10 @@ def identify_frame(frame, index: CardIndex, *, ocr: bool = False, fast: bool = F
         early = _gemini_first(frame, index, detections)
         if early is not None:
             return early
+        from .gemini import last_scan_log
+
+        if "reason=quota" in last_scan_log():
+            return _quota_choices(frame, index, detections)
     names = index.all_names() if ocr else []
     named = ""
     scene_read = OcrRead("", "", "", "", False)
@@ -657,6 +661,23 @@ def last_stage_timing() -> dict[str, int]:
     return dict(_stage_ms)
 
 
+def _quota_choices(frame, index: CardIndex, detections: list[Detection]) -> FrameMatch:
+    """Quota means no Gemini name. Show three visual choices and do not lock."""
+    chosen = detections[0]
+    features = compute_features(chosen.warp)
+    nearest = index.nearest(features, limit=3)
+    alternatives = [Candidate(card, distance) for card, distance in nearest]
+    best = alternatives[0] if alternatives else None
+    return FrameMatch(
+        "uncertain",
+        0.4,
+        best,
+        alternatives,
+        detection=chosen,
+        note="AI quota reached",
+    )
+
+
 def _gemini_first(frame, index: CardIndex, detections: list[Detection]) -> FrameMatch | None:
     """Use a confident Gemini name before local OCR. A failed set map stays on that name."""
     from .gemini import gemini_key, note_catalog_result, read_card_vision
@@ -748,6 +769,26 @@ def _rank_gemini_name(index: CardIndex, detection: Detection, vision) -> FrameMa
             distance = max(0.0, distance - 0.08)
         rescored.append(Candidate(card, distance, "Gemini"))
     mapped = map_vision_card(index, vision)
+    set_name = (vision.set_name or "").strip()
+    if set_name and set_name.casefold() != "unknown":
+        in_set = [item for item in rescored if _vision_set_matches(item.card, set_name)]
+        if number:
+            in_set = [item for item in in_set if _collector_number(item.card.number) == _collector_number(number)]
+        if len(in_set) == 1:
+            chosen = in_set[0]
+            return FrameMatch(
+                "matched",
+                0.9,
+                chosen,
+                [chosen],
+                ocr_name=vision.name,
+                ocr_number=chosen.card.number,
+                ocr_crop="gemini",
+                detection=detection,
+                note="Gemini name and set.",
+            )
+        if in_set:
+            rescored = in_set
     if mapped is not None and names_agree(vision.name, mapped.name):
         for item in rescored:
             if item.card.id == mapped.id:

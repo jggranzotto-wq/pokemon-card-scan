@@ -62,18 +62,30 @@ def catalog_path() -> Path:
     return data_dir() / "catalog.sqlite"
 
 
+_LAST_GOOD: dict | None = None
+
+
 def load_config() -> dict:
+    """Read config.json. A transient read failure keeps the last good settings."""
+    global _LAST_GOOD
     file_values: dict = {}
     path = config_path()
     if path.is_file():
-        try:
-            loaded = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                file_values = loaded
-        except (OSError, json.JSONDecodeError):
-            file_values = {}
+        loaded = None
+        for _attempt in range(3):
+            try:
+                loaded = json.loads(path.read_text(encoding="utf-8"))
+                break
+            except (OSError, json.JSONDecodeError):
+                loaded = None
+        if isinstance(loaded, dict):
+            file_values = loaded
+        elif _LAST_GOOD is not None:
+            return dict(_LAST_GOOD)
     merged = dict(DEFAULTS)
     merged.update({key: value for key, value in file_values.items() if key in DEFAULTS or key == "region"})
+    if str(merged.get("gemini_api_key") or "").strip() or _LAST_GOOD is None:
+        _LAST_GOOD = dict(merged)
     return merged
 
 
