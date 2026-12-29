@@ -22,6 +22,14 @@
 /eng.traineddata
 /jpn.traineddata
 
+# Windows CardWatch build and local catalog cache
+desktop/.cache/
+desktop/build/
+desktop/dist/
+**/__pycache__/
+*.pyc
+cardwatch.config.json
+
 # misc
 .DS_Store
 *.pem
